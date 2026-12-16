@@ -1,0 +1,6 @@
+{
+  "name": "Your Chains",
+  "description": "True freedom is choosing your own chains. Interval screen time blocker limiting apps to X minutes per Y hours with PIN protection, weekly allowance trends, and hard locking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
