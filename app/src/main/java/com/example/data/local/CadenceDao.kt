@@ -15,6 +15,9 @@ interface CadenceDao {
     @Query("SELECT * FROM app_limit_rules ORDER BY createdAtEpochMs ASC")
     fun observeAllRules(): Flow<List<AppLimitRuleEntity>>
 
+    @Query("SELECT * FROM app_limit_rules ORDER BY createdAtEpochMs ASC")
+    suspend fun getAllRulesOnce(): List<AppLimitRuleEntity>
+
     @Query("SELECT * FROM app_limit_rules WHERE isEnabled = 1")
     suspend fun getEnabledRules(): List<AppLimitRuleEntity>
 
@@ -54,6 +57,10 @@ interface CadenceDao {
     @Transaction
     @Query("SELECT * FROM chain_bundles ORDER BY createdAtEpochMs ASC")
     fun observeAllBundlesWithMembers(): Flow<List<ChainBundleWithMembers>>
+
+    @Transaction
+    @Query("SELECT * FROM chain_bundles ORDER BY createdAtEpochMs ASC")
+    suspend fun getAllBundlesWithMembersOnce(): List<ChainBundleWithMembers>
 
     @Transaction
     @Query("SELECT * FROM chain_bundles WHERE id = :bundleId LIMIT 1")
@@ -143,6 +150,9 @@ interface CadenceDao {
     @Query("SELECT * FROM emergency_passes")
     fun observeAllEmergencyPasses(): Flow<List<EmergencyPassEntity>>
 
+    @Query("SELECT * FROM emergency_passes")
+    suspend fun getAllEmergencyPassesOnce(): List<EmergencyPassEntity>
+
     @Query("SELECT * FROM emergency_passes WHERE packageName = :packageName LIMIT 1")
     suspend fun getEmergencyPass(packageName: String): EmergencyPassEntity?
 
@@ -157,6 +167,9 @@ interface CadenceDao {
 
     @Query("SELECT * FROM discipline_overrides ORDER BY timestampEpochMs DESC")
     fun observeAllDisciplineOverrides(): Flow<List<DisciplineOverrideEntity>>
+
+    @Query("SELECT * FROM discipline_overrides ORDER BY timestampEpochMs DESC")
+    suspend fun getAllDisciplineOverridesOnce(): List<DisciplineOverrideEntity>
 
     // ── Usage Sessions & Block Attempts ─────────────────────────────────────
 

@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddLink
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
@@ -112,6 +114,8 @@ fun DashboardScreen(
     onRuleCardClick: (AppLimitRuleEntity) -> Unit,
     onBundleCardClick: (ChainBundleWithMembers) -> Unit,
     onRequestAccessibility: () -> Unit,
+    onReconnectAccessibility: () -> Unit = onRequestAccessibility,
+    onVerifyEngine: () -> Unit = {},
     onRequestUsageAccess: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenRestrictedGuide: () -> Unit,
@@ -199,7 +203,24 @@ fun DashboardScreen(
                 Spacer(modifier = Modifier.height(20.dp))
             }
 
-            if (!uiState.health.isFullyProtected) {
+            if (uiState.health.accessibilityNeedsReconnect) {
+                item(key = "post_update_reconnect", contentType = "post_update_reconnect") {
+                    EditorialReveal(delayMillis = 25) {
+                        PostUpdateReconnectCard(
+                            health = uiState.health,
+                            onReconnectClick = onReconnectAccessibility,
+                            onVerifyClick = onVerifyEngine
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                }
+            }
+
+            val needsSetupChecklist = !uiState.health.usageAccessGranted ||
+                !uiState.health.notificationsGranted ||
+                (!uiState.health.accessibilityEnabledInSettings && !uiState.health.accessibilityConnected)
+
+            if (needsSetupChecklist) {
                 item(key = "setup_notice", contentType = "setup_notice") {
                     EditorialReveal(delayMillis = 35) {
                         ExpandableProtectionNotice(
@@ -318,7 +339,17 @@ fun DashboardScreen(
 @Composable
 private fun YourChainsEditorialHeader(health: ProtectionHealth) {
     val extended = LocalCadenceColors.current
-    val isReady = health.isBlockingCapable
+    val statusLabel = when {
+        health.accessibilityConnected -> "ARMED"
+        health.accessibilityNeedsReconnect && health.fallbackMonitorActive -> "FALLBACK"
+        health.accessibilityNeedsReconnect -> "RECONNECT"
+        else -> "SETUP"
+    }
+    val statusColor = when {
+        health.accessibilityConnected -> MaterialTheme.colorScheme.primary
+        else -> extended.warning
+    }
+    val isPulsing = health.accessibilityConnected || health.fallbackMonitorActive
 
     Column(
         modifier = Modifier
@@ -341,17 +372,19 @@ private fun YourChainsEditorialHeader(health: ProtectionHealth) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .testTag("header_protection_status")
             ) {
                 LivePulseBeacon(
-                    color = if (isReady) MaterialTheme.colorScheme.primary else extended.warning,
-                    isPulsing = isReady,
+                    color = statusColor,
+                    isPulsing = isPulsing,
                     dotSize = 7.dp
                 )
                 Text(
-                    text = if (isReady) "ARMED" else "SETUP",
+                    text = statusLabel,
                     style = EditorialEyebrowStyle,
-                    color = if (isReady) MaterialTheme.colorScheme.primary else extended.warning
+                    color = statusColor
                 )
             }
         }
@@ -466,6 +499,115 @@ private fun EditorialMetricCell(
             style = TimerReadoutMedium,
             color = valueColor
         )
+    }
+}
+
+@Composable
+private fun PostUpdateReconnectCard(
+    health: ProtectionHealth,
+    onReconnectClick: () -> Unit,
+    onVerifyClick: () -> Unit
+) {
+    val extended = LocalCadenceColors.current
+    CalmCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("post_update_reconnect_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LivePulseBeacon(
+                    color = extended.warning,
+                    isPulsing = health.fallbackMonitorActive,
+                    dotSize = 8.dp
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.post_update_reconnect_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (health.fallbackMonitorActive) {
+                            "Standby Usage Guard active · All data preserved"
+                        } else {
+                            "Android paused service after update · Data intact"
+                        },
+                        style = EditorialEyebrowStyle,
+                        color = extended.warning
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(
+                    if (health.fallbackMonitorActive) {
+                        R.string.post_update_reconnect_fallback_active
+                    } else {
+                        R.string.post_update_reconnect_fallback_inactive
+                    }
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = extended.secondaryInk
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onReconnectClick,
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .heightIn(min = 48.dp)
+                        .testTag("reconnect_accessibility_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.post_update_reconnect_cta),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onVerifyClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("verify_engine_dashboard_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(R.string.post_update_verify_cta),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 

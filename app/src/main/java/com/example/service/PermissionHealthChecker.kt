@@ -34,16 +34,26 @@ data class ProtectionHealth(
     val accessibilityEnabled: Boolean,
     val usageAccessGranted: Boolean,
     val notificationsGranted: Boolean,
-    val diagnostics: DeviceRestrictionDiagnostics = DeviceRestrictionDiagnostics()
+    val diagnostics: DeviceRestrictionDiagnostics = DeviceRestrictionDiagnostics(),
+    val accessibilityEnabledInSettings: Boolean = accessibilityEnabled,
+    val accessibilityConnected: Boolean = accessibilityEnabled,
+    val fallbackMonitorActive: Boolean = false
 ) {
+    /**
+     * True when Android Settings still shows Accessibility toggled ON, but the OS (e.g., Xiaomi
+     * HyperOS after a sideloaded APK update) failed to rebind the live AccessibilityService.
+     */
+    val accessibilityNeedsReconnect: Boolean
+        get() = accessibilityEnabledInSettings && !accessibilityConnected
+
     val isFullyProtected: Boolean
-        get() = accessibilityEnabled && usageAccessGranted && notificationsGranted
+        get() = accessibilityConnected && usageAccessGranted && notificationsGranted
 
     val isBlockingCapable: Boolean
-        get() = accessibilityEnabled
+        get() = accessibilityConnected || (fallbackMonitorActive && usageAccessGranted)
 
     val completedCount: Int
-        get() = listOf(accessibilityEnabled, usageAccessGranted, notificationsGranted).count { it }
+        get() = listOf(accessibilityConnected, usageAccessGranted, notificationsGranted).count { it }
 }
 
 object PermissionHealthChecker {
@@ -64,18 +74,24 @@ object PermissionHealthChecker {
     )
 
     fun checkHealth(context: Context): ProtectionHealth {
-        val accessibilityEnabled = isAccessibilityServiceEnabled(context)
+        val accessibilityConnected = AppBlockerAccessibilityService.isServiceConnected.value
+        val accessibilityEnabledInSettings =
+            accessibilityConnected || isAccessibilityEnabledInSettings(context)
         val usageAccessGranted = isUsageAccessGranted(context)
         val notificationsGranted = isNotificationsGranted(context)
+        val fallbackActive = UsageMonitorForegroundService.isFallbackMonitorRunning.value
         val diagnostics = detectDeviceDiagnostics(
             context = context,
-            accessibilityEnabled = accessibilityEnabled
+            accessibilityEnabled = accessibilityEnabledInSettings
         )
         return ProtectionHealth(
-            accessibilityEnabled = accessibilityEnabled,
+            accessibilityEnabled = accessibilityConnected,
             usageAccessGranted = usageAccessGranted,
             notificationsGranted = notificationsGranted,
-            diagnostics = diagnostics
+            diagnostics = diagnostics,
+            accessibilityEnabledInSettings = accessibilityEnabledInSettings,
+            accessibilityConnected = accessibilityConnected,
+            fallbackMonitorActive = fallbackActive
         )
     }
 
@@ -164,6 +180,10 @@ object PermissionHealthChecker {
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
         if (AppBlockerAccessibilityService.isServiceConnected.value) return true
+        return isAccessibilityEnabledInSettings(context)
+    }
+
+    fun isAccessibilityEnabledInSettings(context: Context): Boolean {
         val expectedComponent = ComponentName(context, AppBlockerAccessibilityService::class.java)
 
         val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager

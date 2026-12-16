@@ -9,11 +9,13 @@ import com.example.data.local.AppLimitRuleEntity
 import com.example.data.local.AppUsageAggregate
 import com.example.data.local.BlockAttemptEntity
 import com.example.data.local.CadenceDao
+import com.example.data.local.CadenceDatabase
 import com.example.data.local.ChainBundleEntity
 import com.example.data.local.ChainBundleWithMembers
 import com.example.data.local.DailyUsageAggregate
 import com.example.data.local.DisciplineOverrideEntity
 import com.example.data.local.EmergencyPassEntity
+import com.example.data.local.RulesBackupSnapshotStore
 import com.example.data.local.UsageSessionEntity
 import com.example.data.preferences.AppThemeMode
 import com.example.data.preferences.UserSettings
@@ -70,7 +72,52 @@ class ScreenTimeRepository(
     suspend fun getRuleByPackage(packageName: String): AppLimitRuleEntity? =
         dao.getRuleByPackage(packageName)
 
+    suspend fun getAllRulesOnce(): List<AppLimitRuleEntity> = dao.getAllRulesOnce()
+
     suspend fun getEnabledRules(): List<AppLimitRuleEntity> = dao.getEnabledRules()
+
+    suspend fun getAllBundlesOnce(): List<ChainBundleWithMembers> = dao.getAllBundlesWithMembersOnce()
+
+    suspend fun getAllEmergencyPassesOnce(): List<EmergencyPassEntity> = dao.getAllEmergencyPassesOnce()
+
+    suspend fun getAllDisciplineOverridesOnce(): List<DisciplineOverrideEntity> =
+        dao.getAllDisciplineOverridesOnce()
+
+    suspend fun hasAnyEnabledChains(): Boolean {
+        if (dao.getEnabledRules().isNotEmpty()) return true
+        return dao.getAllBundlesWithMembersOnce().any { it.bundle.isEnabled }
+    }
+
+    /**
+     * Restores all rules and bundled chains from the atomic JSON backup if Room is empty
+     * (for instance, right after a schema/corruption rebuild on app update).
+     */
+    suspend fun restoreFromSnapshotIfEmpty(snapshotStore: RulesBackupSnapshotStore): Boolean =
+        withContext(Dispatchers.IO) {
+            val existingRules = dao.getAllRulesOnce()
+            val existingBundles = dao.getAllBundlesWithMembersOnce()
+            if (existingRules.isNotEmpty() || existingBundles.isNotEmpty()) {
+                CadenceDatabase.markHealthy()
+                return@withContext false
+            }
+
+            val snapshot = snapshotStore.loadSnapshot() ?: return@withContext false
+            if (snapshot.rules.isEmpty() && snapshot.bundles.isEmpty()) {
+                return@withContext false
+            }
+
+            snapshot.rules.forEach { rule ->
+                dao.saveStandaloneRuleClean(rule)
+            }
+            snapshot.bundles.forEach { bwm ->
+                dao.saveBundleWithMembers(
+                    bundle = bwm.bundle.copy(id = 0L),
+                    members = bwm.members.map { it.packageName to it.appName }
+                )
+            }
+            CadenceDatabase.markRecoveredFromBackup()
+            true
+        }
 
     suspend fun saveRule(rule: AppLimitRuleEntity) {
         dao.saveStandaloneRuleClean(rule)

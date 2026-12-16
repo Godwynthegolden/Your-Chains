@@ -55,7 +55,8 @@ class CadenceNotificationManager(private val context: Context) {
         remainingSeconds: Long?,
         windowHours: Int?,
         isEmergencyPass: Boolean = false,
-        bundleName: String? = null
+        bundleName: String? = null,
+        isFallbackStandby: Boolean = false
     ): Notification {
         ensureChannels()
         val openDashboardIntent = Intent(context, MainActivity::class.java).apply {
@@ -78,6 +79,8 @@ class CadenceNotificationManager(private val context: Context) {
             activeAppName != null && remainingSeconds != null ->
                 "$activeAppName · ${QuotaEvaluationEngine.formatDurationClock(remainingSeconds)} left"
 
+            isFallbackStandby -> "Your Chains · Standby Guard Active"
+
             else -> "Your Chains protection active"
         }
 
@@ -90,6 +93,9 @@ class CadenceNotificationManager(private val context: Context) {
 
             activeAppName != null && windowHours != null ->
                 "Active in your ${windowHours}h cycle. App will lock automatically at 00:00."
+
+            isFallbackStandby ->
+                "Monitoring your chains via Usage Access. Tap to reconnect instant shield."
 
             else -> "True freedom is choosing your own chains."
         }
@@ -104,6 +110,39 @@ class CadenceNotificationManager(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(pendingIntent)
             .build()
+    }
+
+    fun postFallbackLockAlert(
+        packageName: String,
+        appName: String,
+        windowEndEpochMs: Long,
+        lockActivityIntent: Intent
+    ) {
+        if (!PermissionHealthChecker.isNotificationsGranted(context)) return
+        ensureChannels()
+
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            packageName.hashCode() xor 0x5A5A,
+            lockActivityIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val unlockAt = QuotaEvaluationEngine.formatTimeOfDay(windowEndEpochMs)
+        val notification = NotificationCompat.Builder(context, CHANNEL_WARNINGS)
+            .setSmallIcon(R.drawable.ic_notif_hourglass)
+            .setContentTitle("$appName is locked until $unlockAt")
+            .setContentText("Your cycle limit has ended. Step back or tap to view lock shield.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val notificationId = WARNING_NOTIFICATION_BASE_ID + 500 + ((packageName.hashCode() and 0x7FFF) % 500)
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        }
     }
 
     fun postWarningAlert(

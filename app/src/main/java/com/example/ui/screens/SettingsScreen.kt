@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Visibility
@@ -64,6 +65,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import com.example.data.local.DatabaseHealthStatus
 import com.example.data.preferences.AppThemeMode
 import com.example.data.preferences.UserSettings
 import com.example.data.repository.InstalledAppInfo
@@ -90,9 +94,12 @@ fun SettingsScreen(
     settings: UserSettings,
     health: ProtectionHealth,
     isBlockerConnected: Boolean,
+    isFallbackMonitorRunning: Boolean = false,
+    databaseHealthStatus: DatabaseHealthStatus = DatabaseHealthStatus.HEALTHY,
     armedRuleCount: Int,
     lastDetectedPackage: String?,
     resolvedRedirectApps: List<InstalledAppInfo>,
+    onVerifyAndSelfHeal: () -> Unit = {},
     onThemeModeChange: (AppThemeMode) -> Unit,
     onSaveGlobalAlerts: (AlertThresholds) -> Unit,
     onSaveEmergencyPassConfig: (enabled: Boolean, durationMinutes: Int, cooldownHours: Int) -> Unit,
@@ -608,7 +615,12 @@ fun SettingsScreen(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             HealthStatusLedgerRow(
                                 title = "App Blocker Service (Accessibility)",
-                                granted = health.accessibilityEnabled,
+                                granted = health.accessibilityConnected,
+                                statusText = when {
+                                    health.accessibilityConnected -> "Active"
+                                    health.accessibilityNeedsReconnect -> "Reconnect"
+                                    else -> "Enable"
+                                },
                                 onClick = onRequestAccessibility,
                                 tag = "settings_perm_accessibility"
                             )
@@ -691,10 +703,41 @@ fun SettingsScreen(
                         ) {
                             DiagnosticRow(
                                 label = "Accessibility Engine",
-                                value = if (isBlockerConnected) "Connected & Armed" else "Not Connected",
+                                value = when {
+                                    isBlockerConnected -> "Connected & Armed"
+                                    health.accessibilityNeedsReconnect -> "Paused by OS · Reconnect"
+                                    else -> "Not Connected"
+                                },
                                 valueColor = if (isBlockerConnected) MaterialTheme.colorScheme.primary else extended.warning,
                                 isMono = false,
                                 showPulse = isBlockerConnected
+                            )
+                            EditorialHairline()
+                            DiagnosticRow(
+                                label = "Standby Usage Guard",
+                                value = when {
+                                    isFallbackMonitorRunning -> "Active (UsageStats)"
+                                    health.usageAccessGranted -> "Ready (Standby)"
+                                    else -> "Needs Usage Access"
+                                },
+                                valueColor = when {
+                                    isFallbackMonitorRunning -> MaterialTheme.colorScheme.primary
+                                    health.usageAccessGranted -> extended.secondaryInk
+                                    else -> extended.warning
+                                },
+                                isMono = false,
+                                showPulse = isFallbackMonitorRunning
+                            )
+                            EditorialHairline()
+                            DiagnosticRow(
+                                label = "Database & Backup",
+                                value = databaseHealthStatus.displayLabel,
+                                valueColor = if (databaseHealthStatus == DatabaseHealthStatus.REBUILT_EMPTY) {
+                                    extended.warning
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                isMono = false
                             )
                             EditorialHairline()
                             DiagnosticRow(
@@ -719,10 +762,29 @@ fun SettingsScreen(
                             )
                             EditorialHairline()
                             Text(
-                                text = "Preview the full-screen hard-lock shield rendered over any locked app at 00:00.",
+                                text = stringResource(R.string.settings_verify_self_heal_desc),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = extended.secondaryInk
                             )
+                            Button(
+                                onClick = onVerifyAndSelfHeal,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("verify_self_heal_engine_button"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_verify_self_heal_cta),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                             OutlinedButton(
                                 onClick = onPreviewLockScreen,
                                 modifier = Modifier
@@ -924,7 +986,8 @@ private fun HealthStatusLedgerRow(
     title: String,
     granted: Boolean,
     onClick: () -> Unit,
-    tag: String
+    tag: String,
+    statusText: String? = null
 ) {
     val extended = LocalCadenceColors.current
     Row(
@@ -954,7 +1017,7 @@ private fun HealthStatusLedgerRow(
                 modifier = Modifier.size(17.dp)
             )
             Text(
-                text = if (granted) "Active" else "Enable",
+                text = statusText ?: if (granted) "Active" else "Enable",
                 style = MaterialTheme.typography.labelMedium,
                 color = if (granted) MaterialTheme.colorScheme.primary else extended.warning
             )

@@ -152,6 +152,7 @@ private fun CadenceAppRoot(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshPermissionHealth()
+        viewModel.ensureEnforcementSynced()
         if (awaitingAccessibilityReturn) {
             awaitingAccessibilityReturn = false
             if (!PermissionHealthChecker.isAccessibilityServiceEnabled(context)) {
@@ -191,7 +192,10 @@ private fun CadenceAppRoot(
     val requestAccessibilityWithGuide = remember(context, viewModel) {
         {
             val health = viewModel.permissionHealth.value
-            if (!health.accessibilityEnabled &&
+            if (health.accessibilityNeedsReconnect) {
+                // Already enabled in Android Settings; user only needs to toggle off/on to wake HyperOS/Android
+                openAccessibilitySettingsDirect()
+            } else if (!health.accessibilityEnabled &&
                 (health.diagnostics.isXiaomiOrPoco || health.diagnostics.isRestrictedSettingsLikely)
             ) {
                 showRestrictedGuide = true
@@ -438,6 +442,8 @@ private fun CadenceAppRoot(
                                 }
                             },
                             onRequestAccessibility = requestAccessibilityWithGuide,
+                            onReconnectAccessibility = openAccessibilitySettingsDirect,
+                            onVerifyEngine = { viewModel.runEngineSelfHeal(showSnackbar = true) },
                             onRequestUsageAccess = openUsageAccessSettings,
                             onRequestNotifications = requestNotifications,
                             onOpenRestrictedGuide = { showRestrictedGuide = true },
@@ -458,17 +464,22 @@ private fun CadenceAppRoot(
                         val settings by viewModel.userSettings.collectAsStateWithLifecycle()
                         val health by viewModel.permissionHealth.collectAsStateWithLifecycle()
                         val isBlockerConnected by AppBlockerAccessibilityService.isServiceConnected.collectAsStateWithLifecycle()
-                        val armedRuleCount by AppBlockerAccessibilityService.armedRuleCount.collectAsStateWithLifecycle()
-                        val lastDetectedPackage by AppBlockerAccessibilityService.lastDetectedPackage.collectAsStateWithLifecycle()
+                        val isFallbackMonitorRunning by viewModel.isFallbackMonitorRunning.collectAsStateWithLifecycle()
+                        val databaseHealthStatus by viewModel.databaseHealthStatus.collectAsStateWithLifecycle()
+                        val armedRuleCount by viewModel.armedRuleCount.collectAsStateWithLifecycle()
+                        val lastDetectedPackage by viewModel.lastDetectedPackage.collectAsStateWithLifecycle()
                         val resolvedRedirectApps by viewModel.resolvedRedirectApps.collectAsStateWithLifecycle()
 
                         SettingsScreen(
                             settings = settings,
                             health = health,
                             isBlockerConnected = isBlockerConnected,
+                            isFallbackMonitorRunning = isFallbackMonitorRunning,
+                            databaseHealthStatus = databaseHealthStatus,
                             armedRuleCount = armedRuleCount,
                             lastDetectedPackage = lastDetectedPackage,
                             resolvedRedirectApps = resolvedRedirectApps,
+                            onVerifyAndSelfHeal = { viewModel.runEngineSelfHeal(showSnackbar = true) },
                             onThemeModeChange = viewModel::updateThemeMode,
                             onSaveGlobalAlerts = { updatedAlerts ->
                                 viewModel.requestPinProtectedAction(

@@ -82,16 +82,19 @@ class AccessibilityLockOverlayController(
     var currentBlockedPackage: String? = null
         private set
 
+    internal var forceAddViewFailureForTest: Boolean = false
+
     fun show(
         payload: LockShieldPayload,
         isDarkTheme: Boolean = false,
         onReturnHome: () -> Unit,
         onOpenDashboard: () -> Unit,
         onLaunchRedirectApp: (String) -> Unit = {},
-        onGrantEmergencyPass: () -> Unit = {}
+        onGrantEmergencyPass: () -> Unit = {},
+        onResult: ((Boolean) -> Unit)? = null
     ): Boolean {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return showOnMainThread(
+            val attached = showOnMainThread(
                 payload = payload,
                 isDarkTheme = isDarkTheme,
                 onReturnHome = onReturnHome,
@@ -99,9 +102,11 @@ class AccessibilityLockOverlayController(
                 onLaunchRedirectApp = onLaunchRedirectApp,
                 onGrantEmergencyPass = onGrantEmergencyPass
             )
+            onResult?.invoke(attached)
+            return attached
         } else {
             mainHandler.post {
-                showOnMainThread(
+                val attached = showOnMainThread(
                     payload = payload,
                     isDarkTheme = isDarkTheme,
                     onReturnHome = onReturnHome,
@@ -109,6 +114,7 @@ class AccessibilityLockOverlayController(
                     onLaunchRedirectApp = onLaunchRedirectApp,
                     onGrantEmergencyPass = onGrantEmergencyPass
                 )
+                onResult?.invoke(attached)
             }
             return true
         }
@@ -130,6 +136,10 @@ class AccessibilityLockOverlayController(
         onLaunchRedirectApp: (String) -> Unit,
         onGrantEmergencyPass: () -> Unit
     ): Boolean {
+        if (forceAddViewFailureForTest) {
+            dismissOnMainThread()
+            return false
+        }
         val wm = windowManager ?: return false
         activeUnlockAtMs = payload.unlockAtEpochMs
 
@@ -166,9 +176,8 @@ class AccessibilityLockOverlayController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-            PixelFormat.OPAQUE
+                WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
+            PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.CENTER
             title = "YourChainsHardLockShield"

@@ -28,6 +28,15 @@
     <string name="restricted_guide_title">Unlock App Blocker Service</string>
     <string name="restricted_guide_cta_unlock">Restricted on Xiaomi / Poco? Fix it</string>
 
+    <!-- Post-Update Recovery & Self-Heal -->
+    <string name="post_update_reconnect_title">App updated — reconnect Accessibility shield</string>
+    <string name="post_update_reconnect_fallback_active">No need to clear app data. Standby Usage Guard is tracking and blocking your chains now. Toggle Your Chains off and back on in Accessibility to restore instant zero-delay locks.</string>
+    <string name="post_update_reconnect_fallback_inactive">No need to clear app data. After an APK update, Android paused the Accessibility connection. Toggle Your Chains off and back on in Accessibility to restore instant locks.</string>
+    <string name="post_update_reconnect_cta">Reconnect Shield</string>
+    <string name="post_update_verify_cta">Verify Now</string>
+    <string name="settings_verify_self_heal_cta">Verify &amp; Self-Heal Engine</string>
+    <string name="settings_verify_self_heal_desc">Checks database integrity, re-arms all saved chains in memory, and starts Standby Usage Guard if Android paused Accessibility after an update.</string>
+
     <!-- Dashboard -->
     <string name="dashboard_title">Your Chains</string>
     <string name="add_app_limit">Forge App Limit</string>

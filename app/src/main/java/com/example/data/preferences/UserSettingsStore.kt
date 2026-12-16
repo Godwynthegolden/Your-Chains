@@ -3,21 +3,26 @@ package com.example.data.preferences
 import android.content.Context
 import android.util.Base64
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.AlertThresholds
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 
 private val Context.cadenceDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "cadence_settings"
+    name = "cadence_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 enum class AppThemeMode(val label: String) {
@@ -81,7 +86,15 @@ class UserSettingsStore(private val context: Context) {
         val RECLAIMED_MIN_PER_BLOCK = intPreferencesKey("reclaimed_min_per_block")
     }
 
-    val settingsFlow: Flow<UserSettings> = context.cadenceDataStore.data.map { prefs ->
+    val settingsFlow: Flow<UserSettings> = context.cadenceDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                emit(emptyPreferences())
+            }
+        }
+        .map { prefs ->
         val pinHash = prefs[Keys.PIN_HASH]
         val rawRedirects = prefs[Keys.REDIRECT_APP_PACKAGES].orEmpty()
         val parsedRedirects = rawRedirects

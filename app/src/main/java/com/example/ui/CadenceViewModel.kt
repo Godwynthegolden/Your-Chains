@@ -7,9 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.CadenceApplication
 import com.example.data.local.AppLimitRuleEntity
 import com.example.data.local.BlockAttemptEntity
+import com.example.data.local.CadenceDatabase
 import com.example.data.local.ChainBundleEntity
 import com.example.data.local.ChainBundleWithMembers
 import com.example.data.local.DailyUsageAggregate
+import com.example.data.local.DatabaseHealthStatus
 import com.example.data.local.DisciplineOverrideEntity
 import com.example.data.local.EmergencyPassEntity
 import com.example.data.local.UsageSessionEntity
@@ -27,6 +29,7 @@ import com.example.domain.QuotaStatus
 import com.example.service.AppBlockerAccessibilityService
 import com.example.service.PermissionHealthChecker
 import com.example.service.ProtectionHealth
+import com.example.service.UsageMonitorForegroundService
 import com.example.ui.components.AppIconCache
 import com.example.ui.components.DailyAllowancePoint
 import com.example.ui.components.DayBarPoint
@@ -157,6 +160,11 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     private val _permissionHealth = MutableStateFlow(PermissionHealthChecker.checkHealth(application))
     val permissionHealth: StateFlow<ProtectionHealth> = _permissionHealth.asStateFlow()
 
+    val armedRuleCount: StateFlow<Int> = app.enforcementCoordinator.armedRuleCount
+    val lastDetectedPackage: StateFlow<String?> = app.enforcementCoordinator.lastDetectedPackage
+    val isFallbackMonitorRunning: StateFlow<Boolean> = UsageMonitorForegroundService.isFallbackMonitorRunning
+    val databaseHealthStatus: StateFlow<DatabaseHealthStatus> = CadenceDatabase.healthStatus
+
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
 
@@ -262,7 +270,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     private val dashboardLiveCountersFlow = combine(
         repository.observeTodayUsageSeconds(),
         repository.observeTodayBlockCount(),
-        AppBlockerAccessibilityService.activeForegroundPackage
+        app.enforcementCoordinator.activeForegroundPackage
     ) { todayUsage, todayBlocks, activePkg ->
         DashboardLiveCounters(todayUsage, todayBlocks, activePkg)
     }.distinctUntilChanged()
@@ -531,7 +539,10 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     init {
         refreshInstalledApps()
         viewModelScope.launch {
-            AppBlockerAccessibilityService.isServiceConnected.collect {
+            combine(
+                AppBlockerAccessibilityService.isServiceConnected,
+                UsageMonitorForegroundService.isFallbackMonitorRunning
+            ) { _, _ -> Unit }.collect {
                 refreshPermissionHealth()
             }
         }
@@ -551,6 +562,33 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         val next = PermissionHealthChecker.checkHealth(getApplication())
         if (_permissionHealth.value != next) {
             _permissionHealth.value = next
+        }
+    }
+
+    fun ensureEnforcementSynced() {
+        viewModelScope.launch {
+            app.enforcementCoordinator.reconcileFallbackServiceIfNeeded()
+            refreshPermissionHealth()
+        }
+    }
+
+    fun runEngineSelfHeal(showSnackbar: Boolean = true) {
+        viewModelScope.launch {
+            val report = app.enforcementCoordinator.performSelfHeal(allowStartForegroundService = true)
+            refreshPermissionHealth()
+            if (showSnackbar) {
+                val message = when {
+                    report.restoredFromSnapshot ->
+                        "Database auto-healed and restored ${report.armedRulesCount} chains."
+                    report.accessibilityConnected ->
+                        "Engine verified · ${report.armedRulesCount} chains armed via Accessibility."
+                    report.fallbackMonitorStarted || UsageMonitorForegroundService.isFallbackMonitorRunning.value ->
+                        "Standby Usage Guard active for ${report.armedRulesCount} chains. Toggle Accessibility for instant shield."
+                    else ->
+                        "Engine synced (${report.armedRulesCount} chains). Grant Usage Access or reconnect Accessibility."
+                }
+                _snackbarMessages.tryEmit(message)
+            }
         }
     }
 

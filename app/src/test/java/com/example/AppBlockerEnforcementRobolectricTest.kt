@@ -40,6 +40,8 @@ class AppBlockerEnforcementRobolectricTest {
 
     @After
     fun tearDown() {
+        service.lockOverlayController.forceAddViewFailureForTest = false
+        service.usageStatsFallbackOverrideForTest = null
         runBlocking {
             app.repository.deleteRule("com.twitter.android")
             app.repository.deleteRule("com.instagram.android")
@@ -208,6 +210,114 @@ class AppBlockerEnforcementRobolectricTest {
         }
 
         val resolved = service.resolveActiveFullScreenPackage(nonFullscreenEvent)
-        assertNull("Non-fullscreen window events must be ignored", resolved)
+        assertNull("Non-fullscreen window events must be ignored when not confirmed in foreground", resolved)
+    }
+
+    @Test
+    fun nonFullscreenStateChangeStillBlocksWhenUsageStatsConfirmsForeground() = runBlocking {
+        val t0 = 1_750_000_000_000L
+        service.clock = { t0 + 10_000L }
+        service.usageStatsFallbackOverrideForTest = { "com.twitter.android" }
+
+        app.repository.saveRule(
+            AppLimitRuleEntity(
+                packageName = "com.twitter.android",
+                appName = "X",
+                limitMinutes = 15,
+                windowHours = 4,
+                isEnabled = true,
+                windowStartEpochMs = t0,
+                usedSecondsInWindow = 900L
+            )
+        )
+        app.enforcementCoordinator.primeCachesNow()
+
+        @Suppress("DEPRECATION")
+        val hyperOsTransitionEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+            packageName = "com.twitter.android"
+            isFullScreen = false
+        }
+
+        service.onAccessibilityEvent(hyperOsTransitionEvent)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
+
+        assertTrue(
+            "Expected locked app to be blocked when UsageStats confirms foreground despite isFullScreen=false",
+            service.lockOverlayController.isShowing
+        )
+        assertEquals("com.twitter.android", service.lockOverlayController.currentBlockedPackage)
+    }
+
+    @Test
+    fun overlayAttachmentFailureTriggersHomeEvictionAndBlockedActivityFallback() = runBlocking {
+        val t0 = 1_750_000_000_000L
+        service.clock = { t0 + 10_000L }
+        service.lockOverlayController.forceAddViewFailureForTest = true
+
+        app.repository.saveRule(
+            AppLimitRuleEntity(
+                packageName = "com.twitter.android",
+                appName = "X",
+                limitMinutes = 15,
+                windowHours = 4,
+                isEnabled = true,
+                windowStartEpochMs = t0,
+                usedSecondsInWindow = 900L
+            )
+        )
+
+        service.handleFullScreenPackage("com.twitter.android", t0 + 10_000L)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
+
+        assertFalse(service.lockOverlayController.isShowing)
+        val shadowService = Shadows.shadowOf(service)
+        assertTrue(
+            "Expected immediate GLOBAL_ACTION_HOME eviction when overlay addView fails",
+            shadowService.globalActionsPerformed.contains(AccessibilityService.GLOBAL_ACTION_HOME)
+        )
+
+        val startedIntent = Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(
+            "com.example.ui.blocked.BlockedAppActivity",
+            startedIntent?.component?.className
+        )
+        assertEquals("com.twitter.android", startedIntent?.getStringExtra("extra_package"))
+    }
+
+    @Test
+    fun postUnlockVerificationCatchesAlreadyOpenLockedApp() = runBlocking {
+        val t0 = 1_750_000_000_000L
+        service.clock = { t0 + 10_000L }
+        service.postUnlockRecheckDelaysMs = listOf(10L)
+
+        // Simulate Keyguard still dismissing on first check, then revealing Twitter on delayed re-check
+        var checks = 0
+        service.usageStatsFallbackOverrideForTest = {
+            checks++
+            if (checks >= 2) "com.twitter.android" else null
+        }
+
+        app.repository.saveRule(
+            AppLimitRuleEntity(
+                packageName = "com.twitter.android",
+                appName = "X",
+                limitMinutes = 15,
+                windowHours = 4,
+                isEnabled = true,
+                windowStartEpochMs = t0,
+                usedSecondsInWindow = 900L
+            )
+        )
+        app.enforcementCoordinator.primeCachesNow()
+
+        service.triggerPostUnlockVerification()
+        kotlinx.coroutines.delay(100L)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
+
+        assertTrue(
+            "Expected post-unlock re-check to catch and lock already-open Twitter",
+            service.lockOverlayController.isShowing
+        )
+        assertEquals("com.twitter.android", service.lockOverlayController.currentBlockedPackage)
     }
 }
