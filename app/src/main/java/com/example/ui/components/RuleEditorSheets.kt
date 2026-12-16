@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,6 +77,7 @@ fun AppPickerBottomSheet(
     isLoading: Boolean,
     alreadyLimitedPackages: Set<String>,
     onSelectApp: (InstalledAppInfo) -> Unit,
+    onCreateBundleClick: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -98,16 +105,60 @@ fun AppPickerBottomSheet(
                 .padding(horizontal = 20.dp)
         ) {
             Text(
-                text = "Choose an App to Limit",
+                text = "Forge a New Chain",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Select any installed app to set an X-minute per Y-hour interval quota.",
+                text = "Limit a single app or bundle multiple apps into one shared pool.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = extended.secondaryInk
             )
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Mode switcher: Single App | Bundled Chain
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(extended.warmStoneContainer)
+                    .border(0.75.dp, extended.hairline, RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(0.75.dp, extended.hairline, RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Single App",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { onCreateBundleClick() }
+                        .testTag("switch_to_bundle_chain_tab"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Bundled Chain",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = extended.secondaryInk
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             OutlinedTextField(
@@ -158,7 +209,11 @@ fun AppPickerBottomSheet(
                         .heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered, key = { it.packageName }) { appInfo ->
+                    items(
+                        items = filtered,
+                        key = { it.packageName },
+                        contentType = { "app_picker_row" }
+                    ) { appInfo ->
                         val isAlreadyLimited = appInfo.packageName in alreadyLimitedPackages
                         Row(
                             modifier = Modifier
@@ -173,7 +228,10 @@ fun AppPickerBottomSheet(
                                     color = extended.cardBorder,
                                     shape = RoundedCornerShape(16.dp)
                                 )
-                                .clickable(enabled = !isAlreadyLimited) { onSelectApp(appInfo) }
+                                .tactileClickable(
+                                    enabled = !isAlreadyLimited,
+                                    pressedScale = 0.982f
+                                ) { onSelectApp(appInfo) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                                 .testTag("pick_app_${appInfo.packageName}"),
                             verticalAlignment = Alignment.CenterVertically
@@ -240,7 +298,8 @@ fun RuleConfigBottomSheet(
         customAlertsEnabled: Boolean,
         customAlert1: Int,
         customAlert2: Int,
-        customAlert3: Int
+        customAlert3: Int,
+        whyNote: String
     ) -> Unit,
     onToggleEnabled: ((Boolean) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
@@ -254,6 +313,9 @@ fun RuleConfigBottomSheet(
     }
     var windowHours by remember(existingRule) {
         mutableIntStateOf(existingRule?.windowHours ?: 4)
+    }
+    var whyNote by remember(existingRule) {
+        mutableStateOf(existingRule?.whyNote ?: "")
     }
     var customAlertsEnabled by remember(existingRule) {
         mutableStateOf(existingRule?.customAlertsEnabled ?: false)
@@ -406,6 +468,29 @@ fun RuleConfigBottomSheet(
             HorizontalDivider(color = extended.cardBorder)
             Spacer(modifier = Modifier.height(14.dp))
 
+            // Personal "Why I Chained This" Reminder
+            Text(
+                text = "Why I chained this (shown on lock screen)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = whyNote,
+                onValueChange = { if (it.length <= 160) whyNote = it },
+                placeholder = { Text("e.g., So I can read before bed instead of scrolling") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rule_why_note_input"),
+                minLines = 2,
+                maxLines = 3,
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = extended.cardBorder)
+            Spacer(modifier = Modifier.height(14.dp))
+
             // Optional Per-App Custom X / Y / Z Alerts Override
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -444,9 +529,15 @@ fun RuleConfigBottomSheet(
                 )
             }
 
-            if (customAlertsEnabled) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnimatedVisibility(
+                visible = customAlertsEnabled,
+                enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 360f)) + fadeIn(),
+                exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 420f)) + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     CompactAlertStepperRow(
                         label = "Warning 1 (X min before lock)",
                         minutes = customAlert1,
@@ -507,7 +598,8 @@ fun RuleConfigBottomSheet(
                         customAlertsEnabled,
                         customAlert1,
                         customAlert2,
-                        customAlert3
+                        customAlert3,
+                        whyNote
                     )
                 },
                 modifier = Modifier
@@ -589,7 +681,7 @@ private fun NumericStepperSection(
                     tint = MaterialTheme.colorScheme.onSurface
                 )
             }
-            Text(
+            RollingMetricText(
                 text = valueText,
                 style = TimerReadoutMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.primary

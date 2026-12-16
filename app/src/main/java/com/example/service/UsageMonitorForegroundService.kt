@@ -18,18 +18,24 @@ class UsageMonitorForegroundService : Service() {
         private const val EXTRA_APP_NAME = "extra_app_name"
         private const val EXTRA_REMAINING_SEC = "extra_remaining_sec"
         private const val EXTRA_WINDOW_HOURS = "extra_window_hours"
+        private const val EXTRA_IS_EMERGENCY = "extra_is_emergency"
+        private const val EXTRA_BUNDLE_NAME = "extra_bundle_name"
 
         fun startOrUpdate(
             context: Context,
             appName: String,
             remainingSeconds: Long,
-            windowHours: Int
+            windowHours: Int,
+            isEmergencyPass: Boolean = false,
+            bundleName: String? = null
         ) {
             val intent = Intent(context, UsageMonitorForegroundService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_APP_NAME, appName)
                 putExtra(EXTRA_REMAINING_SEC, remainingSeconds)
                 putExtra(EXTRA_WINDOW_HOURS, windowHours)
+                putExtra(EXTRA_IS_EMERGENCY, isEmergencyPass)
+                putExtra(EXTRA_BUNDLE_NAME, bundleName)
             }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
@@ -67,12 +73,16 @@ class UsageMonitorForegroundService : Service() {
         } else {
             null
         }
+        val isEmergency = intent?.getBooleanExtra(EXTRA_IS_EMERGENCY, false) ?: false
+        val bundleName = intent?.getStringExtra(EXTRA_BUNDLE_NAME)
 
         val notificationManager = (application as CadenceApplication).notificationManager
         val notification = notificationManager.buildMonitoringNotification(
             activeAppName = appName,
             remainingSeconds = remaining,
-            windowHours = windowHours
+            windowHours = windowHours,
+            isEmergencyPass = isEmergency,
+            bundleName = bundleName
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

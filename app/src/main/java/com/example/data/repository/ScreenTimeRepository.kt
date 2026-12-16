@@ -9,13 +9,18 @@ import com.example.data.local.AppLimitRuleEntity
 import com.example.data.local.AppUsageAggregate
 import com.example.data.local.BlockAttemptEntity
 import com.example.data.local.CadenceDao
+import com.example.data.local.ChainBundleEntity
+import com.example.data.local.ChainBundleWithMembers
 import com.example.data.local.DailyUsageAggregate
+import com.example.data.local.DisciplineOverrideEntity
+import com.example.data.local.EmergencyPassEntity
 import com.example.data.local.UsageSessionEntity
 import com.example.data.preferences.AppThemeMode
 import com.example.data.preferences.UserSettings
 import com.example.data.preferences.UserSettingsStore
 import com.example.domain.AlertThresholds
 import com.example.domain.QuotaEvaluationEngine
+import com.example.domain.StoicReflectionsLibrary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -31,6 +36,10 @@ class ScreenTimeRepository(
     private val settingsStore: UserSettingsStore
 ) {
     val allRules: Flow<List<AppLimitRuleEntity>> = dao.observeAllRules()
+    val allBundles: Flow<List<ChainBundleWithMembers>> = dao.observeAllBundlesWithMembers()
+    val allEmergencyPasses: Flow<List<EmergencyPassEntity>> = dao.observeAllEmergencyPasses()
+    val allDisciplineOverrides: Flow<List<DisciplineOverrideEntity>> =
+        dao.observeAllDisciplineOverrides()
     val userSettings: Flow<UserSettings> = settingsStore.settingsFlow
 
     fun observeTodayUsageSeconds(nowEpochMs: Long = System.currentTimeMillis()): Flow<Long> {
@@ -56,13 +65,15 @@ class ScreenTimeRepository(
     fun observeRecentBlockAttempts(sinceEpochMs: Long): Flow<List<BlockAttemptEntity>> =
         dao.observeRecentBlockAttempts(sinceEpochMs)
 
+    // ── Standalone Rules ────────────────────────────────────────────────────
+
     suspend fun getRuleByPackage(packageName: String): AppLimitRuleEntity? =
         dao.getRuleByPackage(packageName)
 
     suspend fun getEnabledRules(): List<AppLimitRuleEntity> = dao.getEnabledRules()
 
     suspend fun saveRule(rule: AppLimitRuleEntity) {
-        dao.upsertRule(rule)
+        dao.saveStandaloneRuleClean(rule)
     }
 
     suspend fun deleteRule(packageName: String) {
@@ -86,6 +97,84 @@ class ScreenTimeRepository(
             firedAlertsMask = firedAlertsMask
         )
     }
+
+    // ── Bundled Chains ──────────────────────────────────────────────────────
+
+    suspend fun getBundleByPackage(packageName: String): ChainBundleWithMembers? {
+        val bundleId = dao.getBundleIdForPackage(packageName) ?: return null
+        return dao.getBundleWithMembersById(bundleId)
+    }
+
+    suspend fun saveBundleWithMembers(
+        bundle: ChainBundleEntity,
+        members: List<Pair<String, String>>
+    ): Long = dao.saveBundleWithMembers(bundle, members)
+
+    suspend fun deleteBundle(bundleId: Long) {
+        dao.deleteBundleById(bundleId)
+    }
+
+    suspend fun setBundleEnabled(bundleId: Long, enabled: Boolean) {
+        dao.setBundleEnabled(bundleId, enabled)
+    }
+
+    suspend fun updateBundleWindowProgress(
+        bundleId: Long,
+        windowStartEpochMs: Long?,
+        usedSecondsInWindow: Long,
+        firedAlertsMask: Int
+    ) {
+        dao.updateBundleWindowProgress(
+            bundleId = bundleId,
+            windowStartEpochMs = windowStartEpochMs,
+            usedSecondsInWindow = usedSecondsInWindow,
+            firedAlertsMask = firedAlertsMask
+        )
+    }
+
+    // ── Emergency Passes & Discipline Overrides ─────────────────────────────
+
+    suspend fun getEmergencyPass(packageName: String): EmergencyPassEntity? =
+        dao.getEmergencyPass(packageName)
+
+    suspend fun clearEmergencyPass(packageName: String) {
+        dao.deleteEmergencyPass(packageName)
+    }
+
+    suspend fun grantEmergencyPass(
+        packageName: String,
+        appName: String,
+        bundleName: String? = null,
+        durationMinutes: Int,
+        cooldownHours: Int,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): EmergencyPassEntity {
+        val safeDuration = durationMinutes.coerceIn(1, 15)
+        val safeCooldown = cooldownHours.coerceIn(1, 24)
+        val activeUntil = nowEpochMs + (safeDuration * 60_000L)
+        val cooldownUntil = nowEpochMs + (safeCooldown * QuotaEvaluationEngine.MILLIS_PER_HOUR)
+        val pass = EmergencyPassEntity(
+            packageName = packageName,
+            activeUntilEpochMs = activeUntil,
+            cooldownUntilEpochMs = cooldownUntil,
+            lastGrantedEpochMs = nowEpochMs,
+            lastDurationMinutes = safeDuration
+        )
+        dao.upsertEmergencyPass(pass)
+        dao.insertDisciplineOverride(
+            DisciplineOverrideEntity(
+                packageName = packageName,
+                appName = appName,
+                bundleName = bundleName,
+                dateKey = QuotaEvaluationEngine.dateKeyFor(nowEpochMs),
+                timestampEpochMs = nowEpochMs,
+                durationMinutes = safeDuration
+            )
+        )
+        return pass
+    }
+
+    // ── Sessions & Blocks ───────────────────────────────────────────────────
 
     suspend fun recordUsageSession(
         packageName: String,
@@ -122,6 +211,8 @@ class ScreenTimeRepository(
         )
     }
 
+    // ── Settings ────────────────────────────────────────────────────────────
+
     suspend fun getCurrentSettings(): UserSettings = settingsStore.getCurrentSettings()
 
     suspend fun setPin(pin: String) = settingsStore.setPin(pin)
@@ -133,6 +224,20 @@ class ScreenTimeRepository(
 
     suspend fun updateThemeMode(mode: AppThemeMode) =
         settingsStore.updateThemeMode(mode)
+
+    suspend fun updateEmergencyPassConfig(
+        enabled: Boolean,
+        durationMinutes: Int,
+        cooldownHours: Int
+    ) = settingsStore.updateEmergencyPassConfig(enabled, durationMinutes, cooldownHours)
+
+    suspend fun updateRedirectAppPackages(packages: List<String>) =
+        settingsStore.updateRedirectAppPackages(packages)
+
+    suspend fun updateReclaimedMinutesPerBlock(minutes: Int) =
+        settingsStore.updateReclaimedMinutesPerBlock(minutes)
+
+    // ── Installed & Healthy Redirect Apps ───────────────────────────────────
 
     suspend fun loadLaunchableInstalledApps(): List<InstalledAppInfo> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
@@ -151,6 +256,46 @@ class ScreenTimeRepository(
             }
             .distinctBy { it.packageName }
             .sortedBy { it.appName.lowercase() }
+    }
+
+    /**
+     * Resolves up to 4 installed healthy alternative apps for the "Instead of This" shield.
+     * Uses the user's configured list if customized; otherwise auto-detects installed healthy apps.
+     */
+    fun resolveHealthyRedirectApps(
+        settings: UserSettings,
+        excludePackages: Set<String> = emptySet(),
+        installedApps: List<InstalledAppInfo>? = null
+    ): List<InstalledAppInfo> {
+        val pm = context.packageManager
+        val byPkg: Map<String, InstalledAppInfo> = if (installedApps != null) {
+            installedApps.associateBy { it.packageName }
+        } else {
+            val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+                .mapNotNull { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                    if (pkg == context.packageName) return@mapNotNull null
+                    val label = info.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() }
+                        ?: pkg
+                    InstalledAppInfo(packageName = pkg, appName = label)
+                }
+                .distinctBy { it.packageName }
+                .associateBy { it.packageName }
+        }
+
+        val candidatePackages = if (settings.hasCustomizedRedirects) {
+            settings.redirectAppPackages
+        } else {
+            StoicReflectionsLibrary.knownHealthyPackagePriority.filter { it in byPkg }
+        }
+
+        return candidatePackages
+            .filter { it !in excludePackages }
+            .mapNotNull { byPkg[it] }
+            .take(4)
     }
 
     fun loadAppIcon(packageName: String): Drawable? {

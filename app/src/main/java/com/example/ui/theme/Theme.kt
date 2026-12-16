@@ -1,8 +1,12 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -10,6 +14,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -77,6 +82,38 @@ private val CadenceShapes = Shapes(
     extraLarge = RoundedCornerShape(24.dp)
 )
 
+private val ThemeTransitionSpec = tween<Color>(
+    durationMillis = 280,
+    easing = FastOutSlowInEasing
+)
+
+@Composable
+private fun animatedColor(target: Color, label: String): Color {
+    val color by animateColorAsState(
+        targetValue = target,
+        animationSpec = ThemeTransitionSpec,
+        label = label
+    )
+    return color
+}
+
+@Composable
+private fun animateCadenceColorScheme(target: ColorScheme): ColorScheme {
+    return target.copy(
+        primary = animatedColor(target.primary, "primary"),
+        onPrimary = animatedColor(target.onPrimary, "onPrimary"),
+        primaryContainer = animatedColor(target.primaryContainer, "primaryContainer"),
+        onPrimaryContainer = animatedColor(target.onPrimaryContainer, "onPrimaryContainer"),
+        background = animatedColor(target.background, "background"),
+        onBackground = animatedColor(target.onBackground, "onBackground"),
+        surface = animatedColor(target.surface, "surface"),
+        onSurface = animatedColor(target.onSurface, "onSurface"),
+        surfaceVariant = animatedColor(target.surfaceVariant, "surfaceVariant"),
+        onSurfaceVariant = animatedColor(target.onSurfaceVariant, "onSurfaceVariant"),
+        outline = animatedColor(target.outline, "outline")
+    )
+}
+
 @Composable
 fun CadenceTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -100,7 +137,8 @@ fun CadenceTheme(
         }
     }
 
-    val colorScheme = if (darkTheme) CadenceDarkColorScheme else CadenceLightColorScheme
+    val targetScheme = if (darkTheme) CadenceDarkColorScheme else CadenceLightColorScheme
+    val colorScheme = animateCadenceColorScheme(targetScheme)
     val extendedColors = if (darkTheme) DarkCadenceColors else LightCadenceColors
 
     CompositionLocalProvider(LocalCadenceColors provides extendedColors) {

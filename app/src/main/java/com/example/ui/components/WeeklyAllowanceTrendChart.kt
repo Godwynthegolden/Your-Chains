@@ -1,8 +1,13 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -12,11 +17,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,6 +38,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,8 +58,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,6 +80,7 @@ enum class TrendChartMode {
     BAR
 }
 
+@Immutable
 data class DailyAllowancePoint(
     val dateKey: String,
     val dayShortLabel: String,
@@ -79,6 +93,7 @@ data class DailyAllowancePoint(
         else ((usedSeconds.toDouble() / allowanceSeconds.toDouble()) * 100.0).roundToInt().coerceAtLeast(0)
 }
 
+@Immutable
 data class WeeklyTrendSummary(
     val days: List<DailyAllowancePoint> = emptyList(),
     val dailyAllowanceSeconds: Long = 0L,
@@ -93,6 +108,7 @@ fun WeeklyAllowanceTrendCard(
     title: String = "Weekly Allowance"
 ) {
     val extended = LocalCadenceColors.current
+    val haptic = LocalHapticFeedback.current
     var chartMode by remember { mutableStateOf(TrendChartMode.AREA) }
     var selectedIndex by remember(trend.days.size) {
         mutableIntStateOf((trend.days.size - 1).coerceAtLeast(0))
@@ -100,6 +116,14 @@ fun WeeklyAllowanceTrendCard(
 
     val safeIndex = selectedIndex.coerceIn(0, (trend.days.size - 1).coerceAtLeast(0))
     val selectedDay = trend.days.getOrNull(safeIndex)
+
+    fun selectDayWithHaptic(idx: Int) {
+        val clamped = idx.coerceIn(0, (trend.days.size - 1).coerceAtLeast(0))
+        if (clamped != selectedIndex) {
+            selectedIndex = clamped
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
 
     CalmCard(
         modifier = modifier
@@ -111,7 +135,6 @@ fun WeeklyAllowanceTrendCard(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
-            // Header row with title + hairline segmented Area/Bar toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -139,11 +162,16 @@ fun WeeklyAllowanceTrendCard(
 
                 ChartModeSegmentedToggle(
                     mode = chartMode,
-                    onModeChange = { chartMode = it }
+                    onModeChange = { next ->
+                        if (next != chartMode) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            chartMode = next
+                        }
+                    }
                 )
             }
 
-            // Luminous hairline-divided editorial inspection strip (no dark slab inside daylight card)
+            // Luminous hairline-divided editorial inspection strip with rolling counters
             if (selectedDay != null) {
                 Spacer(modifier = Modifier.height(14.dp))
                 EditorialHairline()
@@ -168,7 +196,7 @@ fun WeeklyAllowanceTrendCard(
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
+                            RollingMetricText(
                                 text = QuotaEvaluationEngine.formatReadableMinutes(selectedDay.usedSeconds),
                                 style = TimerReadoutMedium,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -198,7 +226,7 @@ fun WeeklyAllowanceTrendCard(
                                 style = EditorialEyebrowStyle,
                                 color = extended.tertiaryInk
                             )
-                            Text(
+                            RollingMetricText(
                                 text = "$pct%",
                                 style = TimerReadoutMedium,
                                 color = pctColor
@@ -211,15 +239,18 @@ fun WeeklyAllowanceTrendCard(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Interactive Canvas visualization
             val maxValueSeconds = remember(trend) {
                 val maxUsed = trend.days.maxOfOrNull { it.usedSeconds } ?: 0L
                 val benchmark = trend.dailyAllowanceSeconds
                 max(maxUsed, benchmark).coerceAtLeast(600L)
             }
 
-            val midLabel = QuotaEvaluationEngine.formatReadableMinutes(maxValueSeconds / 2L)
-            val topLabel = QuotaEvaluationEngine.formatReadableMinutes(maxValueSeconds)
+            val midLabel = remember(maxValueSeconds) {
+                QuotaEvaluationEngine.formatReadableMinutes(maxValueSeconds / 2L)
+            }
+            val topLabel = remember(maxValueSeconds) {
+                QuotaEvaluationEngine.formatReadableMinutes(maxValueSeconds)
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -252,7 +283,10 @@ fun WeeklyAllowanceTrendCard(
                 Column(modifier = Modifier.weight(1f)) {
                     AnimatedContent(
                         targetState = chartMode,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        transitionSpec = {
+                            fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(160, easing = FastOutSlowInEasing))
+                        },
                         label = "trend_chart_mode"
                     ) { activeMode ->
                         when (activeMode) {
@@ -262,7 +296,7 @@ fun WeeklyAllowanceTrendCard(
                                     selectedIndex = safeIndex,
                                     maxValueSeconds = maxValueSeconds,
                                     dailyAllowanceSeconds = trend.dailyAllowanceSeconds,
-                                    onSelectDay = { selectedIndex = it }
+                                    onSelectDay = ::selectDayWithHaptic
                                 )
                             }
 
@@ -272,7 +306,7 @@ fun WeeklyAllowanceTrendCard(
                                     selectedIndex = safeIndex,
                                     maxValueSeconds = maxValueSeconds,
                                     dailyAllowanceSeconds = trend.dailyAllowanceSeconds,
-                                    onSelectDay = { selectedIndex = it }
+                                    onSelectDay = ::selectDayWithHaptic
                                 )
                             }
                         }
@@ -280,18 +314,27 @@ fun WeeklyAllowanceTrendCard(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Quiet interactive X-axis labels with subtle bottom marker
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         trend.days.forEachIndexed { index, point ->
                             val isSelected = index == safeIndex
+                            val indicatorWidth by animateDpAsState(
+                                targetValue = if (isSelected) 14.dp else 0.dp,
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 440f),
+                                label = "day_underline_$index"
+                            )
+                            val labelColor by animateColorAsState(
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.primary else extended.secondaryInk,
+                                animationSpec = CadenceMotion.ColorTween,
+                                label = "day_color_$index"
+                            )
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { selectedIndex = index }
+                                    .clickable { selectDayWithHaptic(index) }
                                     .padding(vertical = 4.dp)
                                     .testTag("trend_day_$index"),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -301,16 +344,14 @@ fun WeeklyAllowanceTrendCard(
                                     text = point.dayShortLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (isSelected || point.isToday) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary
-                                    else extended.secondaryInk
+                                    color = labelColor
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .width(if (isSelected) 12.dp else 0.dp)
-                                        .height(1.5.dp)
+                                        .width(indicatorWidth)
+                                        .height(2.dp)
                                         .background(
-                                            if (isSelected) MaterialTheme.colorScheme.primary
-                                            else Color.Transparent,
+                                            MaterialTheme.colorScheme.primary,
                                             RoundedCornerShape(2.dp)
                                         )
                                 )
@@ -324,7 +365,6 @@ fun WeeklyAllowanceTrendCard(
             EditorialHairline()
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Quiet footer legend & monospace average
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -367,33 +407,51 @@ private fun ChartModeSegmentedToggle(
     onModeChange: (TrendChartMode) -> Unit
 ) {
     val extended = LocalCadenceColors.current
-    Row(
+    val segmentWidthDp = 36.dp
+    val segmentWidthPx = with(LocalDensity.current) { segmentWidthDp.toPx() }
+    val slideFraction by animateFloatAsState(
+        targetValue = if (mode == TrendChartMode.AREA) 0f else 1f,
+        animationSpec = CadenceMotion.SnappySpring,
+        label = "chart_mode_pill"
+    )
+
+    Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(extended.warmStoneContainer)
             .border(0.75.dp, extended.hairline, RoundedCornerShape(10.dp))
-            .padding(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+            .padding(2.dp)
     ) {
-        ToggleSegmentButton(
-            selected = mode == TrendChartMode.AREA,
-            icon = Icons.AutoMirrored.Rounded.ShowChart,
-            contentDescription = "Area trend chart",
-            tag = "chart_mode_area",
-            onClick = { onModeChange(TrendChartMode.AREA) }
+        Box(
+            modifier = Modifier
+                .size(width = segmentWidthDp, height = 30.dp)
+                .graphicsLayer { translationX = slideFraction * segmentWidthPx }
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(0.75.dp, extended.cardBorder, RoundedCornerShape(8.dp))
         )
-        ToggleSegmentButton(
-            selected = mode == TrendChartMode.BAR,
-            icon = Icons.Rounded.BarChart,
-            contentDescription = "Bar comparison chart",
-            tag = "chart_mode_bar",
-            onClick = { onModeChange(TrendChartMode.BAR) }
-        )
+
+        Row {
+            ToggleSegmentIcon(
+                selected = mode == TrendChartMode.AREA,
+                icon = Icons.AutoMirrored.Rounded.ShowChart,
+                contentDescription = "Area trend chart",
+                tag = "chart_mode_area",
+                onClick = { onModeChange(TrendChartMode.AREA) }
+            )
+            ToggleSegmentIcon(
+                selected = mode == TrendChartMode.BAR,
+                icon = Icons.Rounded.BarChart,
+                contentDescription = "Bar comparison chart",
+                tag = "chart_mode_bar",
+                onClick = { onModeChange(TrendChartMode.BAR) }
+            )
+        }
     }
 }
 
 @Composable
-private fun ToggleSegmentButton(
+private fun ToggleSegmentIcon(
     selected: Boolean,
     icon: ImageVector,
     contentDescription: String,
@@ -401,23 +459,27 @@ private fun ToggleSegmentButton(
     onClick: () -> Unit
 ) {
     val extended = LocalCadenceColors.current
+    val tint by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else extended.secondaryInk,
+        animationSpec = CadenceMotion.ColorTween,
+        label = "chart_toggle_$tag"
+    )
     Box(
         modifier = Modifier
             .size(width = 36.dp, height = 30.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
-            .then(
-                if (selected) Modifier.border(0.75.dp, extended.hairline, RoundedCornerShape(8.dp))
-                else Modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
             )
-            .clickable(onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (selected) MaterialTheme.colorScheme.primary else extended.secondaryInk,
+            tint = tint,
             modifier = Modifier.size(17.dp)
         )
     }
@@ -435,11 +497,26 @@ private fun AreaTrendCanvas(
     val primary = MaterialTheme.colorScheme.primary
     val surfaceColor = MaterialTheme.colorScheme.surface
 
-    val animatedProgress by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = 0.88f, stiffness = 240f),
-        label = "area_reveal"
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        reveal.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 210f)
+        )
+    }
+
+    val animatedSelectedPos by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = CadenceMotion.SnappySpring,
+        label = "area_crosshair_slide"
     )
+
+    // Pre-allocated drawing primitives (zero GC churn during frame draws!)
+    val gridDash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 7f), 0f) }
+    val capDash = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f) }
+    val cursorDash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f) }
+    val linePath = remember { Path() }
+    val areaPath = remember { Path() }
 
     Canvas(
         modifier = Modifier
@@ -466,8 +543,8 @@ private fun AreaTrendCanvas(
         val bottomPad = 8.dp.toPx()
         val chartHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
         val baselineY = topPad + chartHeight
+        val progress = reveal.value
 
-        val gridDash = PathEffect.dashPathEffect(floatArrayOf(5f, 7f), 0f)
         for (step in 0..2) {
             val y = topPad + chartHeight * (step / 2f)
             drawLine(
@@ -487,7 +564,7 @@ private fun AreaTrendCanvas(
                 start = Offset(0f, capY),
                 end = Offset(size.width, capY),
                 strokeWidth = 1.25.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+                pathEffect = capDash
             )
         }
 
@@ -496,27 +573,25 @@ private fun AreaTrendCanvas(
         val slotWidth = size.width / days.size.toFloat()
         val points = days.mapIndexed { index, point ->
             val x = (index * slotWidth) + (slotWidth / 2f)
-            val ratio = (point.usedSeconds.toFloat() / maxValueSeconds.toFloat()).coerceIn(0f, 1f) * animatedProgress
+            val ratio = (point.usedSeconds.toFloat() / maxValueSeconds.toFloat()).coerceIn(0f, 1f) * progress
             val y = baselineY - (chartHeight * ratio)
             Offset(x, y)
         }
 
-        val linePath = Path().apply {
-            moveTo(points.first().x, points.first().y)
-            for (i in 0 until points.lastIndex) {
-                val p0 = points[i]
-                val p1 = points[i + 1]
-                val midX = (p0.x + p1.x) / 2f
-                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
-            }
+        linePath.reset()
+        linePath.moveTo(points.first().x, points.first().y)
+        for (i in 0 until points.lastIndex) {
+            val p0 = points[i]
+            val p1 = points[i + 1]
+            val midX = (p0.x + p1.x) / 2f
+            linePath.cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
         }
 
-        val areaPath = Path().apply {
-            addPath(linePath)
-            lineTo(points.last().x, baselineY)
-            lineTo(points.first().x, baselineY)
-            close()
-        }
+        areaPath.reset()
+        areaPath.addPath(linePath)
+        areaPath.lineTo(points.last().x, baselineY)
+        areaPath.lineTo(points.first().x, baselineY)
+        areaPath.close()
 
         drawPath(
             path = areaPath,
@@ -527,22 +602,21 @@ private fun AreaTrendCanvas(
             )
         )
 
-        val selectedPt = points.getOrNull(selectedIndex)
-        if (selectedPt != null) {
-            drawLine(
-                color = primary.copy(alpha = 0.25f),
-                start = Offset(selectedPt.x, topPad),
-                end = Offset(selectedPt.x, baselineY),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
-            )
-        }
+        // Smoothly sliding vertical crosshair
+        val cursorX = (animatedSelectedPos * slotWidth) + (slotWidth / 2f)
+        drawLine(
+            color = primary.copy(alpha = 0.28f),
+            start = Offset(cursorX, topPad),
+            end = Offset(cursorX, baselineY),
+            strokeWidth = 1.dp.toPx(),
+            pathEffect = cursorDash
+        )
 
         drawPath(
             path = linePath,
             color = primary,
             style = Stroke(
-                width = 2.dp.toPx(),
+                width = 2.25.dp.toPx(),
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round
             )
@@ -552,18 +626,18 @@ private fun AreaTrendCanvas(
             val isSelected = index == selectedIndex
             if (isSelected) {
                 drawCircle(
-                    color = primary.copy(alpha = 0.14f),
-                    radius = 9.dp.toPx(),
+                    color = primary.copy(alpha = 0.16f),
+                    radius = 10.dp.toPx(),
                     center = pt
                 )
                 drawCircle(
                     color = primary,
-                    radius = 4.5.dp.toPx(),
+                    radius = 4.8.dp.toPx(),
                     center = pt
                 )
                 drawCircle(
                     color = surfaceColor,
-                    radius = 2.dp.toPx(),
+                    radius = 2.1.dp.toPx(),
                     center = pt
                 )
             } else {
@@ -594,6 +668,17 @@ private fun BarComparisonCanvas(
     val primary = MaterialTheme.colorScheme.primary
     val secondaryBar = MaterialTheme.colorScheme.primaryContainer
 
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        reveal.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 240f)
+        )
+    }
+
+    val gridDash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 7f), 0f) }
+    val capDash = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f) }
+
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -619,8 +704,8 @@ private fun BarComparisonCanvas(
         val bottomPad = 8.dp.toPx()
         val chartHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
         val baselineY = topPad + chartHeight
+        val progress = reveal.value
 
-        val gridDash = PathEffect.dashPathEffect(floatArrayOf(5f, 7f), 0f)
         for (step in 0..2) {
             val y = topPad + chartHeight * (step / 2f)
             drawLine(
@@ -641,6 +726,7 @@ private fun BarComparisonCanvas(
                 0f
             }
             val trackHeight = chartHeight * capRatio
+            val cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
 
             days.forEachIndexed { index, point ->
                 val left = (index * slotWidth) + (slotWidth - barWidth) / 2f
@@ -650,14 +736,13 @@ private fun BarComparisonCanvas(
                         color = extended.warmStoneContainer,
                         topLeft = Offset(left, baselineY - trackHeight),
                         size = Size(barWidth, trackHeight),
-                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                        cornerRadius = cornerRadius
                     )
                 }
 
-                val usedRatio = (point.usedSeconds.toFloat() / maxValueSeconds.toFloat()).coerceIn(0f, 1f)
-                val usedHeight = (chartHeight * usedRatio).coerceAtLeast(
-                    if (point.usedSeconds > 0L) 6.dp.toPx() else 3.dp.toPx()
-                )
+                val usedRatio = (point.usedSeconds.toFloat() / maxValueSeconds.toFloat()).coerceIn(0f, 1f) * progress
+                val minHeight = if (point.usedSeconds > 0L) 6.dp.toPx() else 3.dp.toPx()
+                val usedHeight = (chartHeight * usedRatio).coerceAtLeast(minHeight * progress.coerceAtLeast(0.15f))
                 val barColor = when {
                     point.consumptionPercent >= 100 && index == selectedIndex -> extended.locked
                     point.consumptionPercent >= 80 && index == selectedIndex -> extended.warning
@@ -670,7 +755,7 @@ private fun BarComparisonCanvas(
                     color = barColor,
                     topLeft = Offset(left, baselineY - usedHeight),
                     size = Size(barWidth, usedHeight),
-                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                    cornerRadius = cornerRadius
                 )
             }
         }
@@ -683,7 +768,7 @@ private fun BarComparisonCanvas(
                 start = Offset(0f, capY),
                 end = Offset(size.width, capY),
                 strokeWidth = 1.25.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+                pathEffect = capDash
             )
         }
     }

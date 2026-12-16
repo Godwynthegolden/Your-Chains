@@ -3,6 +3,7 @@
     <string name="app_name">Your Chains</string>
     <string name="app_motto">True freedom is choosing your own chains</string>
     <string name="accessibility_service_label">Your Chains App Blocker</string>
+    <string name="accessibility_service_summary">Enforces your X minutes per Y hours app limits</string>
     <string name="accessibility_service_description">Detects when a limited app opens so Your Chains can enforce your X minutes per Y hours time limits and immediately block apps whose time has run out.</string>
 
     <!-- Navigation -->
@@ -16,10 +17,16 @@
     <string name="protection_setup_subtitle">Grant system access so Your Chains can truly block locked apps in real time.</string>
     <string name="perm_accessibility_title">App Blocker Service</string>
     <string name="perm_accessibility_desc">Instantly covers and exits apps once their interval quota runs out.</string>
+    <string name="perm_accessibility_restricted_hint">Shows "Restricted setting" on Xiaomi/Poco or sideloaded APKs? Tap for 3-step unlock.</string>
     <string name="perm_usage_title">Usage Access</string>
     <string name="perm_usage_desc">Verifies foreground usage accurately across sessions.</string>
     <string name="perm_notifications_title">Countdown Warnings</string>
     <string name="perm_notifications_desc">Delivers your custom X, Y, and Z minute heads-up alerts.</string>
+
+    <!-- Restricted Settings & Xiaomi/Poco Unlock Guide -->
+    <string name="restricted_guide_eyebrow">ANDROID 13+ · RESTRICTED SETTINGS FIX</string>
+    <string name="restricted_guide_title">Unlock App Blocker Service</string>
+    <string name="restricted_guide_cta_unlock">Restricted on Xiaomi / Poco? Fix it</string>
 
     <!-- Dashboard -->
     <string name="dashboard_title">Your Chains</string>

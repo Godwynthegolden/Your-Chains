@@ -1,10 +1,19 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +21,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -35,11 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -48,7 +58,6 @@ import com.example.ui.PinModalRequest
 import com.example.ui.theme.LocalCadenceColors
 import com.example.ui.theme.TimerReadoutMedium
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @Composable
 fun PinGateDialog(
@@ -60,11 +69,8 @@ fun PinGateDialog(
 ) {
     val scope = rememberCoroutineScope()
     val extended = LocalCadenceColors.current
+    val haptic = LocalHapticFeedback.current
 
-    // Step:
-    // CreateInitialPin: 0 = enter new, 1 = confirm new
-    // VerifyToProceed: 0 = verify existing
-    // ChangeExistingPin: 0 = verify current, 1 = enter new, 2 = confirm new
     var step by remember(request) { mutableIntStateOf(0) }
     var enteredDigits by remember(request) { mutableStateOf("") }
     var firstNewPin by remember(request) { mutableStateOf("") }
@@ -73,11 +79,12 @@ fun PinGateDialog(
     val shakeOffset = remember { Animatable(0f) }
 
     fun triggerError(message: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         errorMessage = message
         enteredDigits = ""
         scope.launch {
-            listOf(-16f, 16f, -12f, 12f, -6f, 0f).forEach { target ->
-                shakeOffset.animateTo(target, animationSpec = tween(42))
+            listOf(-18f, 18f, -13f, 13f, -6f, 0f).forEach { target ->
+                shakeOffset.animateTo(target, animationSpec = tween(38))
             }
         }
     }
@@ -184,7 +191,8 @@ fun PinGateDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = 24.dp)
+                .border(0.75.dp, extended.cardBorder, RoundedCornerShape(28.dp)),
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp
@@ -210,39 +218,67 @@ fun PinGateDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = subtitleText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = extended.secondaryInk,
-                    textAlign = TextAlign.Center
-                )
+                AnimatedContent(
+                    targetState = titleText to subtitleText,
+                    transitionSpec = {
+                        (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(200)) { it / 4 }) togetherWith
+                            (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 4 })
+                    },
+                    label = "pin_step_header"
+                ) { (title, subtitle) ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = extended.secondaryInk,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(22.dp))
 
                 Row(
-                    modifier = Modifier.offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
+                    modifier = Modifier.graphicsLayer { translationX = shakeOffset.value },
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     repeat(4) { index ->
                         val filled = index < enteredDigits.length
+                        val dotScale by animateFloatAsState(
+                            targetValue = if (filled) 1.18f else 1f,
+                            animationSpec = spring(dampingRatio = 0.55f, stiffness = 540f),
+                            label = "pin_dot_scale_$index"
+                        )
+                        val dotFill by animateColorAsState(
+                            targetValue = if (filled) MaterialTheme.colorScheme.primary else extended.subtleTrack,
+                            animationSpec = tween(160),
+                            label = "pin_dot_fill_$index"
+                        )
+                        val dotBorder by animateColorAsState(
+                            targetValue = if (filled) MaterialTheme.colorScheme.primary else extended.cardBorder,
+                            animationSpec = tween(160),
+                            label = "pin_dot_border_$index"
+                        )
                         Box(
                             modifier = Modifier
                                 .size(16.dp)
+                                .graphicsLayer {
+                                    scaleX = dotScale
+                                    scaleY = dotScale
+                                }
                                 .clip(CircleShape)
-                                .background(
-                                    if (filled) MaterialTheme.colorScheme.primary
-                                    else extended.subtleTrack
-                                )
+                                .background(dotFill)
                                 .border(
                                     width = 1.5.dp,
-                                    color = if (filled) MaterialTheme.colorScheme.primary else extended.cardBorder,
+                                    color = dotBorder,
                                     shape = CircleShape
                                 )
                         )
@@ -260,12 +296,14 @@ fun PinGateDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                val rows = listOf(
-                    listOf("1", "2", "3"),
-                    listOf("4", "5", "6"),
-                    listOf("7", "8", "9"),
-                    listOf("", "0", "DEL")
-                )
+                val rows = remember {
+                    listOf(
+                        listOf("1", "2", "3"),
+                        listOf("4", "5", "6"),
+                        listOf("7", "8", "9"),
+                        listOf("", "0", "DEL")
+                    )
+                }
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     rows.forEach { row ->
@@ -281,7 +319,7 @@ fun PinGateDialog(
                                             modifier = Modifier
                                                 .size(64.dp)
                                                 .clip(CircleShape)
-                                                .clickable {
+                                                .tactileClickable(pressedScale = 0.88f) {
                                                     if (enteredDigits.isNotEmpty()) {
                                                         enteredDigits = enteredDigits.dropLast(1)
                                                     }
@@ -303,7 +341,9 @@ fun PinGateDialog(
                                                 .size(64.dp)
                                                 .clip(CircleShape)
                                                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                .clickable { handleDigit(key) }
+                                                .tactileClickable(pressedScale = 0.88f) {
+                                                    handleDigit(key)
+                                                }
                                                 .testTag("pin_key_$key"),
                                             contentAlignment = Alignment.Center
                                         ) {

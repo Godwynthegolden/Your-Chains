@@ -1,37 +1,41 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.QueryStats
@@ -40,12 +44,16 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,8 +62,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,18 +74,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AppLimitRuleEntity
+import com.example.data.local.ChainBundleWithMembers
+import com.example.domain.EmergencyPassState
 import com.example.domain.QuotaEvaluationEngine
 import com.example.domain.QuotaStatus
 import com.example.service.ProtectionHealth
+import com.example.ui.ActiveChainLedgerItem
 import com.example.ui.DashboardUiState
 import com.example.ui.MonitoredAppCardModel
+import com.example.ui.MonitoredBundleCardModel
 import com.example.ui.components.AppIconBadge
 import com.example.ui.components.CalmCard
 import com.example.ui.components.EditorialHairline
+import com.example.ui.components.EditorialReveal
 import com.example.ui.components.EditorialSectionEyebrow
 import com.example.ui.components.EditorialStatusLabel
+import com.example.ui.components.LivePulseBeacon
 import com.example.ui.components.QuotaProgressRing
+import com.example.ui.components.RollingMetricText
+import com.example.ui.components.VirtualizedLedgerSegment
 import com.example.ui.components.WeeklyAllowanceTrendCard
+import com.example.ui.components.ledgerSegmentPositionFor
+import com.example.ui.components.tactileClickable
 import com.example.ui.theme.EditorialBrandDisplay
 import com.example.ui.theme.EditorialEyebrowStyle
 import com.example.ui.theme.EditorialMottoStyle
@@ -88,27 +108,62 @@ import com.example.ui.theme.TimerReadoutSmall
 fun DashboardScreen(
     uiState: DashboardUiState,
     onAddLimitClick: () -> Unit,
+    onAddBundleClick: () -> Unit,
     onRuleCardClick: (AppLimitRuleEntity) -> Unit,
+    onBundleCardClick: (ChainBundleWithMembers) -> Unit,
     onRequestAccessibility: () -> Unit,
     onRequestUsageAccess: () -> Unit,
     onRequestNotifications: () -> Unit,
+    onOpenRestrictedGuide: () -> Unit,
     onSetupPinClick: () -> Unit,
+    onFabExpandedChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extended = LocalCadenceColors.current
+    val listState = rememberLazyListState()
+    val parallaxFadeDistancePx = with(LocalDensity.current) { 210.dp.toPx() }
+
+    val isAtTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 64
+        }
+    }
+    LaunchedEffect(isAtTop) {
+        onFabExpandedChange(isAtTop)
+    }
+
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val canopyBrush = remember(backgroundColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                backgroundColor.copy(alpha = 0.16f),
+                backgroundColor.copy(alpha = 0.74f),
+                backgroundColor
+            )
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(backgroundColor),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Subtle architectural stone & eucalyptus canopy fading gently into canvas
+        // GPU-accelerated parallax stone & eucalyptus canopy (zero recompositions during scroll!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp)
+                .height(220.dp)
                 .align(Alignment.TopCenter)
+                .graphicsLayer {
+                    val scrollPx = if (listState.firstVisibleItemIndex == 0) {
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    } else {
+                        parallaxFadeDistancePx * 1.5f
+                    }
+                    translationY = -(scrollPx * 0.42f)
+                    alpha = (1f - (scrollPx / parallaxFadeDistancePx)).coerceIn(0f, 1f)
+                }
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_chains_editorial_1797383516978),
@@ -116,24 +171,17 @@ fun DashboardScreen(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(0.22f)
+                    .alpha(0.24f)
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.2f),
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
-                                MaterialTheme.colorScheme.background
-                            )
-                        )
-                    )
+                    .background(canopyBrush)
             )
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 640.dp),
@@ -142,77 +190,122 @@ fun DashboardScreen(
                 end = 20.dp,
                 top = 18.dp,
                 bottom = 112.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            )
         ) {
-            item(key = "header") {
-                YourChainsEditorialHeader(health = uiState.health)
+            item(key = "header", contentType = "header") {
+                EditorialReveal(delayMillis = 0) {
+                    YourChainsEditorialHeader(health = uiState.health)
+                }
+                Spacer(modifier = Modifier.height(20.dp))
             }
 
             if (!uiState.health.isFullyProtected) {
-                item(key = "setup_notice") {
-                    ExpandableProtectionNotice(
-                        health = uiState.health,
-                        onRequestAccessibility = onRequestAccessibility,
-                        onRequestUsageAccess = onRequestUsageAccess,
-                        onRequestNotifications = onRequestNotifications
+                item(key = "setup_notice", contentType = "setup_notice") {
+                    EditorialReveal(delayMillis = 35) {
+                        ExpandableProtectionNotice(
+                            health = uiState.health,
+                            onRequestAccessibility = onRequestAccessibility,
+                            onRequestUsageAccess = onRequestUsageAccess,
+                            onRequestNotifications = onRequestNotifications,
+                            onOpenRestrictedGuide = onOpenRestrictedGuide
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                }
+            }
+
+            if (uiState.activeChains.isNotEmpty() && !uiState.settings.isPinConfigured) {
+                item(key = "pin_nudge", contentType = "pin_nudge") {
+                    EditorialReveal(delayMillis = 55) {
+                        QuietPinNudgeRow(onSetupPinClick = onSetupPinClick)
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                }
+            }
+
+            item(key = "editorial_stat_strip", contentType = "stat_strip") {
+                EditorialReveal(delayMillis = 65) {
+                    EditorialMetricsStrip(uiState = uiState)
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+
+            item(key = "weekly_trend", contentType = "weekly_trend") {
+                EditorialReveal(delayMillis = 100) {
+                    WeeklyAllowanceTrendCard(
+                        trend = uiState.weeklyTrend,
+                        title = "Weekly Allowance"
                     )
                 }
+                Spacer(modifier = Modifier.height(24.dp))
             }
 
-            if (uiState.monitoredApps.isNotEmpty() && !uiState.settings.isPinConfigured) {
-                item(key = "pin_nudge") {
-                    QuietPinNudgeRow(onSetupPinClick = onSetupPinClick)
-                }
-            }
-
-            item(key = "editorial_stat_strip") {
-                EditorialMetricsStrip(uiState = uiState)
-            }
-
-            item(key = "weekly_trend") {
-                WeeklyAllowanceTrendCard(
-                    trend = uiState.weeklyTrend,
-                    title = "Weekly Allowance"
-                )
-            }
-
-            item(key = "section_title") {
+            item(key = "section_title", contentType = "section_title") {
                 EditorialSectionEyebrow(
                     text = "Active Chains",
-                    modifier = Modifier.padding(top = 4.dp),
                     trailing = {
-                        if (uiState.monitoredApps.isNotEmpty()) {
+                        if (uiState.activeChains.isNotEmpty()) {
+                            val totalCount = uiState.activeChains.size
+                            val bundleCount = uiState.monitoredBundles.size
+                            val summaryText = if (bundleCount > 0) {
+                                "$totalCount chains · $bundleCount bundled"
+                            } else {
+                                "$totalCount ${if (totalCount == 1) "chain" else "chains"}"
+                            }
                             Text(
-                                text = "${uiState.monitoredApps.size} ${if (uiState.monitoredApps.size == 1) "app" else "apps"}",
+                                text = summaryText,
                                 style = TimerReadoutSmall,
                                 color = extended.secondaryInk
                             )
                         }
                     }
                 )
+                Spacer(modifier = Modifier.height(12.dp))
             }
 
-            if (uiState.monitoredApps.isEmpty()) {
-                item(key = "empty_state") {
-                    EmptyRulesCard(onAddLimitClick = onAddLimitClick)
+            if (uiState.activeChains.isEmpty()) {
+                item(key = "empty_state", contentType = "empty_state") {
+                    EditorialReveal(delayMillis = 130) {
+                        EmptyRulesCard(
+                            onAddLimitClick = onAddLimitClick,
+                            onAddBundleClick = onAddBundleClick
+                        )
+                    }
                 }
             } else {
-                // Unified architectural editorial ledger sheet with inset 0.75.dp hairlines
-                item(key = "active_chains_ledger") {
-                    CalmCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            uiState.monitoredApps.forEachIndexed { index, cardModel ->
+                // Fully virtualized architectural ledger rows with smooth placement animations
+                itemsIndexed(
+                    items = uiState.activeChains,
+                    key = { _, item -> item.stableKey },
+                    contentType = { _, item ->
+                        when (item) {
+                            is ActiveChainLedgerItem.Standalone -> "chain_standalone"
+                            is ActiveChainLedgerItem.Bundled -> "chain_bundled"
+                        }
+                    }
+                ) { index, item ->
+                    val position = ledgerSegmentPositionFor(index, uiState.activeChains.size)
+                    VirtualizedLedgerSegment(
+                        position = position,
+                        modifier = Modifier.animateItem(
+                            placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                        )
+                    ) {
+                        when (item) {
+                            is ActiveChainLedgerItem.Standalone -> {
                                 MonitoredAppLedgerRow(
-                                    model = cardModel,
+                                    model = item.model,
                                     isPinProtected = uiState.settings.isPinConfigured,
-                                    onClick = { onRuleCardClick(cardModel.rule) }
+                                    onClick = { onRuleCardClick(item.model.rule) }
                                 )
-                                if (index < uiState.monitoredApps.lastIndex) {
-                                    EditorialHairline(
-                                        modifier = Modifier.padding(horizontal = 18.dp)
-                                    )
-                                }
+                            }
+
+                            is ActiveChainLedgerItem.Bundled -> {
+                                MonitoredBundleLedgerRow(
+                                    model = item.model,
+                                    isPinProtected = uiState.settings.isPinConfigured,
+                                    onClick = { onBundleCardClick(item.model.bundleWithMembers) }
+                                )
                             }
                         }
                     }
@@ -244,19 +337,16 @@ private fun YourChainsEditorialHeader(health: ProtectionHealth) {
                 modifier = Modifier.testTag("app_brand_title")
             )
 
-            // Quiet architectural status dot + label (zero loud bordered capsules)
+            // Quiet architectural status beacon (isolated infinite pulse — zero parent recomposition)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.padding(top = 4.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isReady) MaterialTheme.colorScheme.primary else extended.warning
-                        )
+                LivePulseBeacon(
+                    color = if (isReady) MaterialTheme.colorScheme.primary else extended.warning,
+                    isPulsing = isReady,
+                    dotSize = 7.dp
                 )
                 Text(
                     text = if (isReady) "ARMED" else "SETUP",
@@ -268,12 +358,11 @@ private fun YourChainsEditorialHeader(health: ProtectionHealth) {
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Delicate botanical accent rule separating brand title and motto
         Box(
             modifier = Modifier
-                .width(26.dp)
+                .width(28.dp)
                 .height(1.5.dp)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -288,7 +377,8 @@ private fun YourChainsEditorialHeader(health: ProtectionHealth) {
 }
 
 /**
- * Single hairline-divided architectural stat strip replacing three separate boxed cards.
+ * Single hairline-divided architectural stat strip with smooth rolling numeric transitions
+ * and fixed-height dividers (eliminating double-measurement IntrinsicSize.Min overhead).
  */
 @Composable
 private fun EditorialMetricsStrip(uiState: DashboardUiState) {
@@ -300,7 +390,6 @@ private fun EditorialMetricsStrip(uiState: DashboardUiState) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Min)
                 .padding(vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -314,9 +403,7 @@ private fun EditorialMetricsStrip(uiState: DashboardUiState) {
             VerticalDivider(
                 thickness = 0.75.dp,
                 color = extended.hairline,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(vertical = 4.dp)
+                modifier = Modifier.height(34.dp)
             )
 
             EditorialMetricCell(
@@ -335,9 +422,7 @@ private fun EditorialMetricsStrip(uiState: DashboardUiState) {
             VerticalDivider(
                 thickness = 0.75.dp,
                 color = extended.hairline,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(vertical = 4.dp)
+                modifier = Modifier.height(34.dp)
             )
 
             EditorialMetricCell(
@@ -376,35 +461,36 @@ private fun EditorialMetricCell(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
+        RollingMetricText(
             text = value,
             style = TimerReadoutMedium,
-            color = valueColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = valueColor
         )
     }
 }
 
-/**
- * Compact expandable editorial notice bar so setup checklist never dominates the dashboard viewport.
- */
 @Composable
 private fun ExpandableProtectionNotice(
     health: ProtectionHealth,
     onRequestAccessibility: () -> Unit,
     onRequestUsageAccess: () -> Unit,
-    onRequestNotifications: () -> Unit
+    onRequestNotifications: () -> Unit,
+    onOpenRestrictedGuide: () -> Unit
 ) {
     val extended = LocalCadenceColors.current
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f),
+        label = "setup_chevron_rotation"
+    )
 
     CalmCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .tactileClickable(pressedScale = 0.985f) { expanded = !expanded }
                     .padding(horizontal = 16.dp, vertical = 14.dp)
                     .testTag("protection_setup_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -412,14 +498,13 @@ private fun ExpandableProtectionNotice(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(extended.warning)
+                    LivePulseBeacon(
+                        color = extended.warning,
+                        isPulsing = true,
+                        dotSize = 7.dp
                     )
                     Column {
                         Text(
@@ -430,6 +515,8 @@ private fun ExpandableProtectionNotice(
                         Text(
                             text = if (expanded) {
                                 "Grant permissions below to enforce hard locks"
+                            } else if (!health.accessibilityEnabled && health.diagnostics.isRestrictedSettingsLikely) {
+                                "Tap to unlock Restricted Settings & enable blocking"
                             } else {
                                 "Tap to enable real-time app blocking"
                             },
@@ -439,28 +526,67 @@ private fun ExpandableProtectionNotice(
                     }
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = if (expanded) "Collapse setup" else "Expand setup",
                     tint = extended.secondaryInk,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
                 )
             }
 
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 360f)) + fadeIn(),
+                exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 420f)) + fadeOut()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     EditorialHairline(modifier = Modifier.padding(horizontal = 16.dp))
                     PermissionNoticeRow(
                         icon = Icons.Rounded.Shield,
                         title = stringResource(R.string.perm_accessibility_title),
-                        subtitle = stringResource(R.string.perm_accessibility_desc),
+                        subtitle = if (!health.accessibilityEnabled &&
+                            (health.diagnostics.isXiaomiOrPoco || health.diagnostics.isRestrictedSettingsLikely)
+                        ) {
+                            stringResource(R.string.perm_accessibility_restricted_hint)
+                        } else {
+                            stringResource(R.string.perm_accessibility_desc)
+                        },
                         granted = health.accessibilityEnabled,
                         tag = "grant_accessibility_row",
                         onClick = onRequestAccessibility
                     )
+                    if (!health.accessibilityEnabled) {
+                        EditorialHairline(modifier = Modifier.padding(horizontal = 16.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tactileClickable(pressedScale = 0.985f, onClick = onOpenRestrictedGuide)
+                                .padding(horizontal = 16.dp, vertical = 11.dp)
+                                .testTag("open_restricted_guide_dashboard"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.HelpOutline,
+                                contentDescription = null,
+                                tint = extended.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = stringResource(R.string.restricted_guide_cta_unlock),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = extended.warning,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open Restricted Settings unlock guide",
+                                tint = extended.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                     EditorialHairline(modifier = Modifier.padding(horizontal = 16.dp))
                     PermissionNoticeRow(
                         icon = Icons.Rounded.QueryStats,
@@ -498,7 +624,7 @@ private fun PermissionNoticeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .tactileClickable(pressedScale = 0.985f, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically
@@ -582,10 +708,6 @@ private fun QuietPinNudgeRow(onSetupPinClick: () -> Unit) {
     }
 }
 
-/**
- * Single crisp row inside the unified Active Chains ledger.
- * Eliminates boxed icon frames, loud filled status pills, and duplicate linear progress bars.
- */
 @Composable
 private fun MonitoredAppLedgerRow(
     model: MonitoredAppCardModel,
@@ -612,13 +734,20 @@ private fun MonitoredAppLedgerRow(
         else -> MaterialTheme.colorScheme.primary
     }
 
-    val primaryTimeText = when (eval.status) {
-        QuotaStatus.LOCKED -> "Unlocks in ${QuotaEvaluationEngine.formatCooldownCompact(eval.cooldownRemainingMs)}"
-        QuotaStatus.PAUSED -> "Chain paused"
-        QuotaStatus.READY -> "${rule.limitMinutes}m ready"
-        QuotaStatus.ACTIVE, QuotaStatus.WARNING ->
-            "${QuotaEvaluationEngine.formatDurationClock(eval.remainingSeconds)} remaining"
+    val emergencyActive = model.emergencyPassState as? EmergencyPassState.Active
+    val primaryTimeText = when {
+        emergencyActive != null ->
+            "Emergency · ${QuotaEvaluationEngine.formatDurationClock(emergencyActive.remainingSeconds)} left"
+
+        eval.status == QuotaStatus.LOCKED ->
+            "Unlocks in ${QuotaEvaluationEngine.formatCooldownCompact(eval.cooldownRemainingMs)}"
+
+        eval.status == QuotaStatus.PAUSED -> "Chain paused"
+        eval.status == QuotaStatus.READY -> "${rule.limitMinutes}m ready"
+        else -> "${QuotaEvaluationEngine.formatDurationClock(eval.remainingSeconds)} remaining"
     }
+
+    val effectiveAccentColor = if (emergencyActive != null) extended.warning else accentColor
 
     val scheduleSubtitle = when (eval.status) {
         QuotaStatus.LOCKED -> {
@@ -634,16 +763,17 @@ private fun MonitoredAppLedgerRow(
         }
     }
 
-    val ringCenterText = when (eval.status) {
-        QuotaStatus.LOCKED -> "0m"
-        QuotaStatus.PAUSED -> "—"
+    val ringCenterText = when {
+        emergencyActive != null -> "${((emergencyActive.remainingSeconds + 59L) / 60L)}m"
+        eval.status == QuotaStatus.LOCKED -> "0m"
+        eval.status == QuotaStatus.PAUSED -> "—"
         else -> "${((eval.remainingSeconds + 59L) / 60L)}m"
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .tactileClickable(pressedScale = 0.984f, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 16.dp)
             .testTag("rule_card_${rule.packageName}"),
         verticalAlignment = Alignment.CenterVertically
@@ -680,7 +810,7 @@ private fun MonitoredAppLedgerRow(
             Text(
                 text = primaryTimeText,
                 style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = accentColor
+                color = effectiveAccentColor
             )
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -712,7 +842,7 @@ private fun MonitoredAppLedgerRow(
 
         QuotaProgressRing(
             progress = ringProgress,
-            status = eval.status,
+            status = if (emergencyActive != null) QuotaStatus.WARNING else eval.status,
             size = 48.dp,
             strokeWidth = 3.5.dp
         ) {
@@ -726,7 +856,203 @@ private fun MonitoredAppLedgerRow(
 }
 
 @Composable
-private fun EmptyRulesCard(onAddLimitClick: () -> Unit) {
+private fun MonitoredBundleLedgerRow(
+    model: MonitoredBundleCardModel,
+    isPinProtected: Boolean,
+    onClick: () -> Unit
+) {
+    val extended = LocalCadenceColors.current
+    val bundle = model.bundleWithMembers.bundle
+    val members = model.bundleWithMembers.members
+    val eval = model.evaluation
+
+    val ringProgress = when (eval.status) {
+        QuotaStatus.LOCKED -> {
+            val totalWindowMs = (bundle.windowHours.coerceAtLeast(1) * 3_600_000L).toFloat()
+            (1f - (eval.cooldownRemainingMs.toFloat() / totalWindowMs)).coerceIn(0f, 1f)
+        }
+
+        else -> eval.remainingFraction
+    }
+
+    val accentColor = when {
+        model.activeEmergencyMemberName != null -> extended.warning
+        eval.status == QuotaStatus.LOCKED -> extended.locked
+        eval.status == QuotaStatus.WARNING -> extended.warning
+        eval.status == QuotaStatus.PAUSED -> extended.secondaryInk
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    val primaryTimeText = when {
+        model.activeEmergencyMemberName != null && model.activeEmergencyRemainingSec != null ->
+            "Emergency (${model.activeEmergencyMemberName}) · ${
+                QuotaEvaluationEngine.formatDurationClock(model.activeEmergencyRemainingSec)
+            }"
+
+        eval.status == QuotaStatus.LOCKED ->
+            "All ${members.size} locked · Unlocks in ${QuotaEvaluationEngine.formatCooldownCompact(eval.cooldownRemainingMs)}"
+
+        eval.status == QuotaStatus.PAUSED -> "Bundle paused"
+        eval.status == QuotaStatus.READY -> "${bundle.limitMinutes}m shared pool ready"
+        else -> "${QuotaEvaluationEngine.formatDurationClock(eval.remainingSeconds)} shared left"
+    }
+
+    val memberNamesPreview = remember(members) {
+        val names = members.map { it.appName }
+        when {
+            names.size <= 3 -> names.joinToString(", ")
+            else -> "${names.take(2).joinToString(", ")} +${names.size - 2}"
+        }
+    }
+
+    val scheduleSubtitle = if (model.activeMemberAppName != null) {
+        "Active: ${model.activeMemberAppName} · ${bundle.limitMinutes}m / ${bundle.windowHours}h"
+    } else {
+        "$memberNamesPreview · ${bundle.limitMinutes}m / ${bundle.windowHours}h"
+    }
+
+    val ringCenterText = when {
+        model.activeEmergencyRemainingSec != null -> "${((model.activeEmergencyRemainingSec + 59L) / 60L)}m"
+        eval.status == QuotaStatus.LOCKED -> "0m"
+        eval.status == QuotaStatus.PAUSED -> "—"
+        else -> "${((eval.remainingSeconds + 59L) / 60L)}m"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tactileClickable(pressedScale = 0.984f, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 16.dp)
+            .testTag("bundle_card_${bundle.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(width = 48.dp, height = 42.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            val previewMembers = members.take(3)
+            if (previewMembers.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            } else {
+                previewMembers.forEachIndexed { idx, member ->
+                    val xOff = (idx * 9).dp
+                    val yOff = if (idx == 1) (-4).dp else if (idx == 2) 4.dp else 0.dp
+                    Box(
+                        modifier = Modifier
+                            .offset(x = xOff, y = yOff)
+                            .clip(RoundedCornerShape(9.dp))
+                            .border(1.5.dp, MaterialTheme.colorScheme.surface, RoundedCornerShape(9.dp))
+                    ) {
+                        AppIconBadge(
+                            packageName = member.packageName,
+                            appName = member.appName,
+                            size = 28.dp
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = bundle.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    text = "${members.size} APPS",
+                    style = EditorialEyebrowStyle,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+                EditorialStatusLabel(
+                    status = eval.status,
+                    isLiveInForeground = model.activeMemberAppName != null
+                )
+            }
+
+            Spacer(modifier = Modifier.height(3.dp))
+
+            Text(
+                text = primaryTimeText,
+                style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = scheduleSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extended.secondaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isPinProtected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "PIN protected bundle",
+                        tint = extended.tertiaryInk,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        QuotaProgressRing(
+            progress = ringProgress,
+            status = if (model.activeEmergencyMemberName != null) QuotaStatus.WARNING else eval.status,
+            size = 48.dp,
+            strokeWidth = 3.5.dp
+        ) {
+            Text(
+                text = ringCenterText,
+                style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyRulesCard(
+    onAddLimitClick: () -> Unit,
+    onAddBundleClick: () -> Unit
+) {
     val extended = LocalCadenceColors.current
     CalmCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -773,6 +1099,26 @@ private fun EmptyRulesCard(onAddLimitClick: () -> Unit) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = stringResource(R.string.add_app_limit),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onAddBundleClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("empty_add_bundle_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Forge Bundled Chain (App Group)",
                         style = MaterialTheme.typography.labelLarge
                     )
                 }

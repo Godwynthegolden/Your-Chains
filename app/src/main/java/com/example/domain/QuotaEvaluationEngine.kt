@@ -1,5 +1,6 @@
 package com.example.domain
 
+import androidx.compose.runtime.Immutable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -12,6 +13,7 @@ enum class QuotaStatus {
     PAUSED
 }
 
+@Immutable
 data class AlertThresholds(
     val alert1Enabled: Boolean = true,
     val alert1Minutes: Int = 5,
@@ -29,6 +31,7 @@ data class AlertThresholds(
     }
 }
 
+@Immutable
 data class QuotaRuleSnapshot(
     val packageName: String,
     val appName: String,
@@ -44,6 +47,7 @@ data class QuotaRuleSnapshot(
     val customAlert3Minutes: Int
 )
 
+@Immutable
 data class QuotaEvaluation(
     val status: QuotaStatus,
     val limitSeconds: Long,
@@ -280,13 +284,19 @@ object QuotaEvaluationEngine {
         }
     }
 
+    private val dateKeyFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    }
+
+    private val timeOfDayFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+    }
+
     fun dateKeyFor(epochMs: Long): String {
-        val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        return formatter.format(Date(epochMs))
+        return dateKeyFormatter.get()!!.format(Date(epochMs))
     }
 
     fun formatTimeOfDay(epochMs: Long): String {
-        val formatter = SimpleDateFormat("h:mm a", Locale.getDefault())
-        return formatter.format(Date(epochMs))
+        return timeOfDayFormatter.get()!!.format(Date(epochMs))
     }
 }

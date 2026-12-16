@@ -1,6 +1,7 @@
 package com.example.data.preferences
 
 import android.content.Context
+import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -12,7 +13,6 @@ import com.example.domain.AlertThresholds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import android.util.Base64
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -32,10 +32,17 @@ enum class AppThemeMode(val label: String) {
     }
 }
 
+@androidx.compose.runtime.Immutable
 data class UserSettings(
     val isPinConfigured: Boolean = false,
     val globalAlerts: AlertThresholds = AlertThresholds(),
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val emergencyPassEnabled: Boolean = true,
+    val emergencyDurationMinutes: Int = 5,
+    val emergencyCooldownHours: Int = 6,
+    val redirectAppPackages: List<String> = emptyList(),
+    val hasCustomizedRedirects: Boolean = false,
+    val reclaimedMinutesPerBlock: Int = 12
 )
 
 object PinCrypto {
@@ -65,10 +72,24 @@ class UserSettingsStore(private val context: Context) {
         val ALERT_3_ENABLED = booleanPreferencesKey("alert_3_enabled")
         val ALERT_3_MINUTES = intPreferencesKey("alert_3_minutes")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+
+        val EMERGENCY_PASS_ENABLED = booleanPreferencesKey("emergency_pass_enabled")
+        val EMERGENCY_DURATION_MINUTES = intPreferencesKey("emergency_duration_minutes")
+        val EMERGENCY_COOLDOWN_HOURS = intPreferencesKey("emergency_cooldown_hours")
+        val REDIRECT_APP_PACKAGES = stringPreferencesKey("redirect_app_packages")
+        val HAS_CUSTOMIZED_REDIRECTS = booleanPreferencesKey("has_customized_redirects")
+        val RECLAIMED_MIN_PER_BLOCK = intPreferencesKey("reclaimed_min_per_block")
     }
 
     val settingsFlow: Flow<UserSettings> = context.cadenceDataStore.data.map { prefs ->
         val pinHash = prefs[Keys.PIN_HASH]
+        val rawRedirects = prefs[Keys.REDIRECT_APP_PACKAGES].orEmpty()
+        val parsedRedirects = rawRedirects
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
         UserSettings(
             isPinConfigured = !pinHash.isNullOrEmpty(),
             globalAlerts = AlertThresholds(
@@ -79,7 +100,13 @@ class UserSettingsStore(private val context: Context) {
                 alert3Enabled = prefs[Keys.ALERT_3_ENABLED] ?: true,
                 alert3Minutes = prefs[Keys.ALERT_3_MINUTES] ?: 1
             ),
-            themeMode = AppThemeMode.fromStored(prefs[Keys.THEME_MODE])
+            themeMode = AppThemeMode.fromStored(prefs[Keys.THEME_MODE]),
+            emergencyPassEnabled = prefs[Keys.EMERGENCY_PASS_ENABLED] ?: true,
+            emergencyDurationMinutes = (prefs[Keys.EMERGENCY_DURATION_MINUTES] ?: 5).coerceIn(1, 15),
+            emergencyCooldownHours = (prefs[Keys.EMERGENCY_COOLDOWN_HOURS] ?: 6).coerceIn(1, 24),
+            redirectAppPackages = parsedRedirects,
+            hasCustomizedRedirects = prefs[Keys.HAS_CUSTOMIZED_REDIRECTS] ?: false,
+            reclaimedMinutesPerBlock = (prefs[Keys.RECLAIMED_MIN_PER_BLOCK] ?: 12).coerceIn(5, 30)
         )
     }
 
@@ -119,6 +146,32 @@ class UserSettingsStore(private val context: Context) {
     suspend fun updateThemeMode(mode: AppThemeMode) {
         context.cadenceDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun updateEmergencyPassConfig(
+        enabled: Boolean,
+        durationMinutes: Int,
+        cooldownHours: Int
+    ) {
+        context.cadenceDataStore.edit { prefs ->
+            prefs[Keys.EMERGENCY_PASS_ENABLED] = enabled
+            prefs[Keys.EMERGENCY_DURATION_MINUTES] = durationMinutes.coerceIn(1, 15)
+            prefs[Keys.EMERGENCY_COOLDOWN_HOURS] = cooldownHours.coerceIn(1, 24)
+        }
+    }
+
+    suspend fun updateRedirectAppPackages(packages: List<String>) {
+        val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4)
+        context.cadenceDataStore.edit { prefs ->
+            prefs[Keys.REDIRECT_APP_PACKAGES] = cleaned.joinToString("\n")
+            prefs[Keys.HAS_CUSTOMIZED_REDIRECTS] = true
+        }
+    }
+
+    suspend fun updateReclaimedMinutesPerBlock(minutes: Int) {
+        context.cadenceDataStore.edit { prefs ->
+            prefs[Keys.RECLAIMED_MIN_PER_BLOCK] = minutes.coerceIn(5, 30)
         }
     }
 }

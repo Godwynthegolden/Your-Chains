@@ -15,12 +15,20 @@ import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
 import com.example.CadenceApplication
 import com.example.MainActivity
 import com.example.data.local.AppLimitRuleEntity
+import com.example.data.local.ChainBundleWithMembers
+import com.example.data.local.DisciplineOverrideEntity
+import com.example.data.local.EmergencyPassEntity
 import com.example.data.preferences.AppThemeMode
 import com.example.data.preferences.UserSettings
+import com.example.data.repository.InstalledAppInfo
+import com.example.domain.EmergencyPassState
+import com.example.domain.ImpulseAnalyticsEngine
 import com.example.domain.QuotaEvaluationEngine
+import com.example.domain.QuotaRuleSnapshot
 import com.example.domain.QuotaStatus
 import com.example.ui.blocked.BlockedAppActivity
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +45,47 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+
+private sealed interface EnforcementTarget {
+    val packageName: String
+    val appName: String
+    val bundleName: String?
+    val bundleId: Long?
+    val limitMinutes: Int
+    val windowHours: Int
+    val whyNote: String
+    val isEnabled: Boolean
+    fun toSnapshot(): QuotaRuleSnapshot
+
+    data class Standalone(
+        val rule: AppLimitRuleEntity
+    ) : EnforcementTarget {
+        override val packageName: String get() = rule.packageName
+        override val appName: String get() = rule.appName
+        override val bundleName: String? get() = null
+        override val bundleId: Long? get() = null
+        override val limitMinutes: Int get() = rule.limitMinutes
+        override val windowHours: Int get() = rule.windowHours
+        override val whyNote: String get() = rule.whyNote
+        override val isEnabled: Boolean get() = rule.isEnabled
+        override fun toSnapshot(): QuotaRuleSnapshot = rule.toSnapshot()
+    }
+
+    data class Bundled(
+        val bundleWithMembers: ChainBundleWithMembers,
+        override val packageName: String,
+        override val appName: String
+    ) : EnforcementTarget {
+        override val bundleName: String get() = bundleWithMembers.bundle.name
+        override val bundleId: Long get() = bundleWithMembers.bundle.id
+        override val limitMinutes: Int get() = bundleWithMembers.bundle.limitMinutes
+        override val windowHours: Int get() = bundleWithMembers.bundle.windowHours
+        override val whyNote: String get() = bundleWithMembers.bundle.whyNote
+        override val isEnabled: Boolean get() = bundleWithMembers.bundle.isEnabled
+        override fun toSnapshot(): QuotaRuleSnapshot = bundleWithMembers.bundle.toSnapshot()
+    }
+}
 
 class AppBlockerAccessibilityService : AccessibilityService() {
 
@@ -47,7 +96,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.android.packageinstaller",
-            "com.google.android.packageinstaller"
+            "com.google.android.packageinstaller",
+            "com.lbe.security.miui",
+            "com.miui.packageinstaller"
         )
 
         private val _isServiceConnected = MutableStateFlow(false)
@@ -73,6 +124,14 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private val stateMutex = Mutex()
 
     private val rulesByPackage = ConcurrentHashMap<String, AppLimitRuleEntity>()
+    private val bundlesById = ConcurrentHashMap<Long, ChainBundleWithMembers>()
+    private val packageToBundleId = ConcurrentHashMap<String, Long>()
+    private val emergencyPassesByPackage = ConcurrentHashMap<String, EmergencyPassEntity>()
+    private val overridesCache = AtomicReference<List<DisciplineOverrideEntity>>(emptyList())
+    private val redirectAppsCache = AtomicReference<List<InstalledAppInfo>>(emptyList())
+
+    @Volatile
+    private var earliestChainEpochMs: Long? = null
 
     @Volatile
     private var cachedSettings: UserSettings = UserSettings()
@@ -86,8 +145,11 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private var tickerJob: Job? = null
     private var trackedPackage: String? = null
     private var trackedAppName: String? = null
+    private var trackedIsEmergency: Boolean = false
     private var sessionStartEpochMs: Long = 0L
     private var sessionAccumulatedSeconds: Long = 0L
+
+    private var pendingEvictHomeRunnable: Runnable? = null
 
     private var lastContentCheckPkg: String? = null
     private var lastContentCheckAtMs: Long = 0L
@@ -100,6 +162,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
+                    cancelPendingEviction()
                     lockOverlayController.dismiss()
                     _isOverlayShowing.value = false
                     serviceScope.launch {
@@ -135,13 +198,28 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
-        registerReceiver(screenReceiver, filter)
+        ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
         startReactiveRuleSync()
     }
 
     internal fun connectForTest() {
         onServiceConnected()
+    }
+
+    private fun recomputeArmedCountAndEarliest() {
+        val enabledStandalone = rulesByPackage.size
+        val enabledBundles = bundlesById.values.count { it.bundle.isEnabled }
+        _armedRuleCount.value = enabledStandalone + enabledBundles
+
+        val minRule = rulesByPackage.values.minOfOrNull { it.createdAtEpochMs }
+        val minBundle = bundlesById.values.minOfOrNull { it.bundle.createdAtEpochMs }
+        earliestChainEpochMs = listOfNotNull(minRule, minBundle).minOrNull()
     }
 
     private fun startReactiveRuleSync() {
@@ -155,22 +233,112 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 enabledRules.forEach { rule ->
                     rulesByPackage[rule.packageName] = rule
                 }
-                _armedRuleCount.value = enabledRules.size
-                if (::lockOverlayController.isInitialized) {
-                    val blockedPkg = lockOverlayController.currentBlockedPackage
-                    if (blockedPkg != null && !rulesByPackage.containsKey(blockedPkg)) {
-                        lockOverlayController.dismiss()
-                        _isOverlayShowing.value = false
+                recomputeArmedCountAndEarliest()
+                dismissOverlayIfUnarmed()
+            }
+        }
+
+        serviceScope.launch {
+            repo.allBundles.collect { bundles ->
+                bundlesById.clear()
+                packageToBundleId.clear()
+                bundles.filter { it.bundle.isEnabled }.forEach { bundleWithMembers ->
+                    bundlesById[bundleWithMembers.bundle.id] = bundleWithMembers
+                    bundleWithMembers.members.forEach { member ->
+                        packageToBundleId[member.packageName] = bundleWithMembers.bundle.id
                     }
                 }
+                recomputeArmedCountAndEarliest()
+                dismissOverlayIfUnarmed()
+            }
+        }
+
+        serviceScope.launch {
+            repo.allEmergencyPasses.collect { passes ->
+                emergencyPassesByPackage.clear()
+                passes.forEach { pass ->
+                    emergencyPassesByPackage[pass.packageName] = pass
+                }
+            }
+        }
+
+        serviceScope.launch {
+            repo.allDisciplineOverrides.collect { overrides ->
+                overridesCache.set(overrides)
             }
         }
 
         serviceScope.launch {
             repo.userSettings.collect { settings ->
                 cachedSettings = settings
+                val redirects = runCatching {
+                    repo.resolveHealthyRedirectApps(settings = settings)
+                }.getOrDefault(emptyList())
+                redirectAppsCache.set(redirects)
             }
         }
+    }
+
+    private fun dismissOverlayIfUnarmed() {
+        if (!::lockOverlayController.isInitialized) return
+        val blockedPkg = lockOverlayController.currentBlockedPackage ?: return
+        val stillArmed = rulesByPackage.containsKey(blockedPkg) || packageToBundleId.containsKey(blockedPkg)
+        if (!stillArmed) {
+            cancelPendingEviction()
+            lockOverlayController.dismiss()
+            _isOverlayShowing.value = false
+        }
+    }
+
+    private fun resolveCachedTarget(packageName: String): EnforcementTarget? {
+        val bundleId = packageToBundleId[packageName]
+        if (bundleId != null) {
+            val bundleWithMembers = bundlesById[bundleId]
+            if (bundleWithMembers != null && bundleWithMembers.bundle.isEnabled) {
+                val memberName = bundleWithMembers.members
+                    .firstOrNull { it.packageName == packageName }
+                    ?.appName ?: packageName
+                return EnforcementTarget.Bundled(
+                    bundleWithMembers = bundleWithMembers,
+                    packageName = packageName,
+                    appName = memberName
+                )
+            }
+        }
+        val rule = rulesByPackage[packageName]
+        if (rule != null && rule.isEnabled) {
+            return EnforcementTarget.Standalone(rule)
+        }
+        return null
+    }
+
+    private suspend fun resolveTargetFromCacheOrDb(packageName: String): EnforcementTarget? {
+        resolveCachedTarget(packageName)?.let { return it }
+        val app = application as? CadenceApplication ?: return null
+        val repo = app.repository
+
+        val bundleWithMembers = repo.getBundleByPackage(packageName)
+        if (bundleWithMembers != null && bundleWithMembers.bundle.isEnabled) {
+            bundlesById[bundleWithMembers.bundle.id] = bundleWithMembers
+            bundleWithMembers.members.forEach { m ->
+                packageToBundleId[m.packageName] = bundleWithMembers.bundle.id
+            }
+            val memberName = bundleWithMembers.members
+                .firstOrNull { it.packageName == packageName }
+                ?.appName ?: packageName
+            return EnforcementTarget.Bundled(
+                bundleWithMembers = bundleWithMembers,
+                packageName = packageName,
+                appName = memberName
+            )
+        }
+
+        val rule = repo.getRuleByPackage(packageName)
+        if (rule != null && rule.isEnabled) {
+            rulesByPackage[rule.packageName] = rule
+            return EnforcementTarget.Standalone(rule)
+        }
+        return null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -186,14 +354,22 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         val now = clock()
         val resolvedPkg = resolveActiveFullScreenPackage(event) ?: return
 
-        // Throttle high-frequency content events unless the package is currently armed & locked
+        val cachedTarget = resolveCachedTarget(resolvedPkg)
+        val emergencyState = ImpulseAnalyticsEngine.evaluateEmergencyPass(
+            pass = emergencyPassesByPackage[resolvedPkg],
+            enabled = cachedSettings.emergencyPassEnabled,
+            nowEpochMs = now
+        )
+        val hasActiveEmergency = emergencyState is EmergencyPassState.Active
+
+        // Throttle high-frequency content events unless the package is currently armed & locked (and not on emergency pass)
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            val cachedRule = rulesByPackage[resolvedPkg]
-            val isLockedNow = cachedRule != null && QuotaEvaluationEngine.evaluate(
-                rule = cachedRule.toSnapshot(),
-                nowEpochMs = now,
-                globalAlerts = cachedSettings.globalAlerts
-            ).status == QuotaStatus.LOCKED
+            val isLockedNow = cachedTarget != null && !hasActiveEmergency &&
+                QuotaEvaluationEngine.evaluate(
+                    rule = cachedTarget.toSnapshot(),
+                    nowEpochMs = now,
+                    globalAlerts = cachedSettings.globalAlerts
+                ).status == QuotaStatus.LOCKED
 
             if (!isLockedNow &&
                 resolvedPkg == lastContentCheckPkg &&
@@ -205,20 +381,20 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             lastContentCheckAtMs = now
         }
 
-        // Fast-path synchronous <1ms interception when an armed rule is already LOCKED!
-        val cachedRule = rulesByPackage[resolvedPkg]
-        if (cachedRule != null && cachedRule.isEnabled) {
+        // Fast-path synchronous <1ms interception when an armed chain/bundle is LOCKED and no emergency pass is active
+        if (cachedTarget != null && cachedTarget.isEnabled && !hasActiveEmergency) {
             val quickEval = QuotaEvaluationEngine.evaluate(
-                rule = cachedRule.toSnapshot(),
+                rule = cachedTarget.toSnapshot(),
                 nowEpochMs = now,
                 globalAlerts = cachedSettings.globalAlerts
             )
             if (quickEval.status == QuotaStatus.LOCKED) {
                 showHardLockShieldImmediately(
-                    rule = cachedRule,
+                    target = cachedTarget,
                     windowEndEpochMs = quickEval.windowEndEpochMs
-                        ?: (now + cachedRule.windowHours * QuotaEvaluationEngine.MILLIS_PER_HOUR),
-                    usedSeconds = quickEval.usedSeconds
+                        ?: (now + cachedTarget.windowHours * QuotaEvaluationEngine.MILLIS_PER_HOUR),
+                    usedSeconds = quickEval.usedSeconds,
+                    nowEpochMs = now
                 )
             }
         }
@@ -240,6 +416,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         _isServiceConnected.value = false
         _activeForegroundPackage.value = null
         _isOverlayShowing.value = false
+        cancelPendingEviction()
         if (::lockOverlayController.isInitialized) {
             lockOverlayController.dismiss()
         }
@@ -258,16 +435,11 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         return packageName in imePackages
     }
 
-    /**
-     * Resolves ONLY the active full-screen foreground application package.
-     * Ignores IME keyboards, SystemUI, overlays, and non-fullscreen PiP/split secondary panes.
-     */
     internal fun resolveActiveFullScreenPackage(event: AccessibilityEvent?): String? {
         val displayMetrics = resources.displayMetrics
         val minFullWidth = (displayMetrics.widthPixels * 0.85f).toInt()
         val minFullHeight = (displayMetrics.heightPixels * 0.70f).toInt()
 
-        // 1. Inspect interactive windows if available (most accurate source on Android 10-16)
         val interactiveWindows = runCatching { windows }.getOrNull().orEmpty()
         if (interactiveWindows.isNotEmpty()) {
             val activeAppWindow = interactiveWindows
@@ -285,7 +457,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Check rootInActiveWindow (requires canRetrieveWindowContent="true")
         val rootNode = runCatching { rootInActiveWindow }.getOrNull()
         val rootPkg = rootNode?.packageName?.toString()
         if (!rootPkg.isNullOrBlank() && !isIgnoredTransientPackage(rootPkg)) {
@@ -294,24 +465,20 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 !event.isFullScreen &&
                 event.packageName?.toString() == rootPkg
             ) {
-                // Non-fullscreen popup/dialog/PiP window — ignore per full-screen-only policy
                 return null
             }
             return rootPkg
         }
 
-        // 3. Fall back to the AccessibilityEvent package when full-screen or content-changed
         val eventPkg = event?.packageName?.toString()?.takeIf { it.isNotBlank() }
         if (eventPkg != null) {
             if (isIgnoredTransientPackage(eventPkg)) return null
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !event.isFullScreen) {
-                // Non-fullscreen dialog / floating / PiP window
                 return null
             }
             return eventPkg
         }
 
-        // 4. Final fallback: UsageStatsManager when Usage Access is granted
         return queryForegroundFromUsageStats()
     }
 
@@ -348,28 +515,46 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 stopActiveTrackingLocked(flushSession = true)
             }
 
-            // Read live cache first, falling back to Room to guarantee freshness
-            val rule = rulesByPackage[packageName] ?: repo.getRuleByPackage(packageName)?.also {
-                if (it.isEnabled) rulesByPackage[packageName] = it
-            }
-
-            if (rule == null || !rule.isEnabled) {
+            val target = resolveTargetFromCacheOrDb(packageName)
+            if (target == null || !target.isEnabled) {
                 _activeForegroundPackage.value = null
                 return
             }
 
             val settings = cachedSettings
             val evaluation = QuotaEvaluationEngine.evaluate(
-                rule = rule.toSnapshot(),
+                rule = target.toSnapshot(),
                 nowEpochMs = nowEpochMs,
                 globalAlerts = settings.globalAlerts
             )
 
+            // Check per-app Emergency Pass state (single-app scope even inside bundles)
+            val pass = emergencyPassesByPackage[packageName] ?: repo.getEmergencyPass(packageName)?.also {
+                emergencyPassesByPackage[packageName] = it
+            }
+            val emergencyState = ImpulseAnalyticsEngine.evaluateEmergencyPass(
+                pass = pass,
+                enabled = settings.emergencyPassEnabled,
+                nowEpochMs = nowEpochMs
+            )
+
             if (evaluation.status == QuotaStatus.LOCKED) {
+                if (emergencyState is EmergencyPassState.Active) {
+                    if (trackedPackage != packageName || !trackedIsEmergency || tickerJob?.isActive != true) {
+                        startActiveTrackingLocked(
+                            target = target,
+                            initialRemainingSeconds = emergencyState.remainingSeconds,
+                            isEmergencyMode = true,
+                            nowEpochMs = nowEpochMs
+                        )
+                    }
+                    return
+                }
+
                 enforceHardBlockLocked(
-                    rule = rule,
+                    target = target,
                     windowEndEpochMs = evaluation.windowEndEpochMs
-                        ?: (nowEpochMs + rule.windowHours * QuotaEvaluationEngine.MILLIS_PER_HOUR),
+                        ?: (nowEpochMs + target.windowHours * QuotaEvaluationEngine.MILLIS_PER_HOUR),
                     usedSeconds = evaluation.usedSeconds,
                     nowEpochMs = nowEpochMs
                 )
@@ -378,49 +563,77 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
             // If READY (first open or previous fixed Y-hour window expired), anchor the new cycle now
             if (evaluation.status == QuotaStatus.READY) {
-                val updated = rule.copy(
-                    windowStartEpochMs = nowEpochMs,
-                    usedSecondsInWindow = 0L,
-                    firedAlertsMask = 0
-                )
-                rulesByPackage[rule.packageName] = updated
-                repo.updateWindowProgress(
-                    packageName = rule.packageName,
-                    windowStartEpochMs = nowEpochMs,
-                    usedSecondsInWindow = 0L,
-                    firedAlertsMask = 0
-                )
+                when (target) {
+                    is EnforcementTarget.Standalone -> {
+                        val updated = target.rule.copy(
+                            windowStartEpochMs = nowEpochMs,
+                            usedSecondsInWindow = 0L,
+                            firedAlertsMask = 0
+                        )
+                        rulesByPackage[updated.packageName] = updated
+                        repo.updateWindowProgress(
+                            packageName = updated.packageName,
+                            windowStartEpochMs = nowEpochMs,
+                            usedSecondsInWindow = 0L,
+                            firedAlertsMask = 0
+                        )
+                    }
+
+                    is EnforcementTarget.Bundled -> {
+                        val updatedBundle = target.bundleWithMembers.bundle.copy(
+                            windowStartEpochMs = nowEpochMs,
+                            usedSecondsInWindow = 0L,
+                            firedAlertsMask = 0
+                        )
+                        bundlesById[updatedBundle.id] = target.bundleWithMembers.copy(bundle = updatedBundle)
+                        repo.updateBundleWindowProgress(
+                            bundleId = updatedBundle.id,
+                            windowStartEpochMs = nowEpochMs,
+                            usedSecondsInWindow = 0L,
+                            firedAlertsMask = 0
+                        )
+                    }
+                }
             }
 
-            if (trackedPackage != rule.packageName || tickerJob?.isActive != true) {
-                startActiveTrackingLocked(rule, evaluation.remainingSeconds, nowEpochMs)
+            if (trackedPackage != packageName || trackedIsEmergency || tickerJob?.isActive != true) {
+                startActiveTrackingLocked(
+                    target = target,
+                    initialRemainingSeconds = evaluation.remainingSeconds,
+                    isEmergencyMode = false,
+                    nowEpochMs = nowEpochMs
+                )
             }
         }
     }
 
     private fun startActiveTrackingLocked(
-        rule: AppLimitRuleEntity,
+        target: EnforcementTarget,
         initialRemainingSeconds: Long,
+        isEmergencyMode: Boolean,
         nowEpochMs: Long
     ) {
-        trackedPackage = rule.packageName
-        trackedAppName = rule.appName
+        trackedPackage = target.packageName
+        trackedAppName = target.appName
+        trackedIsEmergency = isEmergencyMode
         sessionStartEpochMs = nowEpochMs
         sessionAccumulatedSeconds = 0L
-        _activeForegroundPackage.value = rule.packageName
+        _activeForegroundPackage.value = target.packageName
 
         UsageMonitorForegroundService.startOrUpdate(
             context = this,
-            appName = rule.appName,
+            appName = target.appName,
             remainingSeconds = initialRemainingSeconds,
-            windowHours = rule.windowHours
+            windowHours = target.windowHours,
+            isEmergencyPass = isEmergencyMode,
+            bundleName = target.bundleName
         )
 
         tickerJob?.cancel()
         tickerJob = serviceScope.launch {
             while (isActive) {
                 delay(1_000L)
-                tickTrackedApp(rule.packageName, clock())
+                tickTrackedApp(target.packageName, clock())
             }
         }
     }
@@ -439,22 +652,75 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // Cross-verify foreground app without falsely cancelling on keyboards/system dialogs
             val livePkg = resolveActiveFullScreenPackage(event = null)
             if (!livePkg.isNullOrBlank() && livePkg != expectedPackage) {
                 stopActiveTrackingLocked(flushSession = true)
                 return
             }
 
-            val latestRule = rulesByPackage[expectedPackage] ?: repo.getRuleByPackage(expectedPackage)
-            if (latestRule == null || !latestRule.isEnabled) {
+            val latestTarget = resolveTargetFromCacheOrDb(expectedPackage)
+            if (latestTarget == null || !latestTarget.isEnabled) {
                 stopActiveTrackingLocked(flushSession = true)
                 return
             }
 
             val settings = cachedSettings
+
+            // ── Emergency Pass Countdown Branch ─────────────────────────────
+            if (trackedIsEmergency) {
+                val pass = emergencyPassesByPackage[expectedPackage] ?: repo.getEmergencyPass(expectedPackage)
+                val emergencyState = ImpulseAnalyticsEngine.evaluateEmergencyPass(
+                    pass = pass,
+                    enabled = settings.emergencyPassEnabled,
+                    nowEpochMs = nowEpochMs
+                )
+
+                sessionAccumulatedSeconds += 1L
+                if (sessionAccumulatedSeconds >= 60L) {
+                    repo.recordUsageSession(
+                        packageName = latestTarget.packageName,
+                        appName = latestTarget.appName,
+                        startEpochMs = sessionStartEpochMs,
+                        endEpochMs = nowEpochMs,
+                        durationSeconds = sessionAccumulatedSeconds
+                    )
+                    sessionStartEpochMs = nowEpochMs
+                    sessionAccumulatedSeconds = 0L
+                }
+
+                if (emergencyState is EmergencyPassState.Active) {
+                    UsageMonitorForegroundService.startOrUpdate(
+                        context = this,
+                        appName = latestTarget.appName,
+                        remainingSeconds = emergencyState.remainingSeconds,
+                        windowHours = latestTarget.windowHours,
+                        isEmergencyPass = true,
+                        bundleName = latestTarget.bundleName
+                    )
+                } else {
+                    // Emergency pass expired — re-evaluate main quota and re-lock if still locked!
+                    stopActiveTrackingLocked(flushSession = true)
+                    val eval = QuotaEvaluationEngine.evaluate(
+                        rule = latestTarget.toSnapshot(),
+                        nowEpochMs = nowEpochMs,
+                        globalAlerts = settings.globalAlerts
+                    )
+                    if (eval.status == QuotaStatus.LOCKED) {
+                        enforceHardBlockLocked(
+                            target = latestTarget,
+                            windowEndEpochMs = eval.windowEndEpochMs
+                                ?: (nowEpochMs + latestTarget.windowHours * QuotaEvaluationEngine.MILLIS_PER_HOUR),
+                            usedSeconds = eval.usedSeconds,
+                            nowEpochMs = nowEpochMs
+                        )
+                    }
+                }
+                return
+            }
+
+            // ── Standard Standalone / Bundled Shared-Pool Countdown Branch ──
             val tick = QuotaEvaluationEngine.advanceActiveUsage(
-                rule = latestRule.toSnapshot(),
+                rule = latestTarget.toSnapshot(),
                 deltaSeconds = 1L,
                 nowEpochMs = nowEpochMs,
                 globalAlerts = settings.globalAlerts
@@ -462,24 +728,45 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
             sessionAccumulatedSeconds += 1L
 
-            val updatedRule = latestRule.copy(
-                windowStartEpochMs = tick.newWindowStartEpochMs,
-                usedSecondsInWindow = tick.newUsedSeconds,
-                firedAlertsMask = tick.newFiredAlertsMask
-            )
-            rulesByPackage[expectedPackage] = updatedRule
+            val updatedTarget: EnforcementTarget = when (latestTarget) {
+                is EnforcementTarget.Standalone -> {
+                    val updatedRule = latestTarget.rule.copy(
+                        windowStartEpochMs = tick.newWindowStartEpochMs,
+                        usedSecondsInWindow = tick.newUsedSeconds,
+                        firedAlertsMask = tick.newFiredAlertsMask
+                    )
+                    rulesByPackage[expectedPackage] = updatedRule
+                    repo.updateWindowProgress(
+                        packageName = updatedRule.packageName,
+                        windowStartEpochMs = tick.newWindowStartEpochMs,
+                        usedSecondsInWindow = tick.newUsedSeconds,
+                        firedAlertsMask = tick.newFiredAlertsMask
+                    )
+                    EnforcementTarget.Standalone(updatedRule)
+                }
 
-            repo.updateWindowProgress(
-                packageName = latestRule.packageName,
-                windowStartEpochMs = tick.newWindowStartEpochMs,
-                usedSecondsInWindow = tick.newUsedSeconds,
-                firedAlertsMask = tick.newFiredAlertsMask
-            )
+                is EnforcementTarget.Bundled -> {
+                    val updatedBundle = latestTarget.bundleWithMembers.bundle.copy(
+                        windowStartEpochMs = tick.newWindowStartEpochMs,
+                        usedSecondsInWindow = tick.newUsedSeconds,
+                        firedAlertsMask = tick.newFiredAlertsMask
+                    )
+                    val updatedWithMembers = latestTarget.bundleWithMembers.copy(bundle = updatedBundle)
+                    bundlesById[updatedBundle.id] = updatedWithMembers
+                    repo.updateBundleWindowProgress(
+                        bundleId = updatedBundle.id,
+                        windowStartEpochMs = tick.newWindowStartEpochMs,
+                        usedSecondsInWindow = tick.newUsedSeconds,
+                        firedAlertsMask = tick.newFiredAlertsMask
+                    )
+                    latestTarget.copy(bundleWithMembers = updatedWithMembers)
+                }
+            }
 
             if (sessionAccumulatedSeconds >= 60L) {
                 repo.recordUsageSession(
-                    packageName = latestRule.packageName,
-                    appName = latestRule.appName,
+                    packageName = latestTarget.packageName,
+                    appName = latestTarget.appName,
                     startEpochMs = sessionStartEpochMs,
                     endEpochMs = nowEpochMs,
                     durationSeconds = sessionAccumulatedSeconds
@@ -488,10 +775,15 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 sessionAccumulatedSeconds = 0L
             }
 
+            val alertDisplayName = if (!latestTarget.bundleName.isNullOrBlank()) {
+                "${latestTarget.bundleName} (${latestTarget.appName})"
+            } else {
+                latestTarget.appName
+            }
             for (alert in tick.triggeredAlerts) {
                 app.notificationManager.postWarningAlert(
-                    packageName = latestRule.packageName,
-                    appName = latestRule.appName,
+                    packageName = latestTarget.packageName,
+                    appName = alertDisplayName,
                     thresholdMinutes = alert.thresholdMinutes,
                     remainingSeconds = alert.remainingSeconds,
                     windowEndEpochMs = tick.evaluation.windowEndEpochMs
@@ -501,18 +793,20 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             if (tick.evaluation.status == QuotaStatus.LOCKED) {
                 stopActiveTrackingLocked(flushSession = true)
                 enforceHardBlockLocked(
-                    rule = updatedRule,
+                    target = updatedTarget,
                     windowEndEpochMs = tick.evaluation.windowEndEpochMs
-                        ?: (nowEpochMs + latestRule.windowHours * QuotaEvaluationEngine.MILLIS_PER_HOUR),
+                        ?: (nowEpochMs + latestTarget.windowHours * QuotaEvaluationEngine.MILLIS_PER_HOUR),
                     usedSeconds = tick.evaluation.usedSeconds,
                     nowEpochMs = nowEpochMs
                 )
             } else {
                 UsageMonitorForegroundService.startOrUpdate(
                     context = this,
-                    appName = latestRule.appName,
+                    appName = latestTarget.appName,
                     remainingSeconds = tick.evaluation.remainingSeconds,
-                    windowHours = latestRule.windowHours
+                    windowHours = latestTarget.windowHours,
+                    isEmergencyPass = false,
+                    bundleName = latestTarget.bundleName
                 )
             }
         }
@@ -529,80 +823,185 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun showHardLockShieldImmediately(
-        rule: AppLimitRuleEntity,
+    private fun buildLockShieldPayload(
+        target: EnforcementTarget,
         windowEndEpochMs: Long,
-        usedSeconds: Long
+        usedSeconds: Long,
+        nowEpochMs: Long
+    ): LockShieldPayload {
+        val settings = cachedSettings
+        val pass = emergencyPassesByPackage[target.packageName]
+        val emergencyState = ImpulseAnalyticsEngine.evaluateEmergencyPass(
+            pass = pass,
+            enabled = settings.emergencyPassEnabled,
+            nowEpochMs = nowEpochMs
+        )
+        val streak = ImpulseAnalyticsEngine.computeDisciplineStreak(
+            earliestChainEpochMs = earliestChainEpochMs,
+            overrides = overridesCache.get(),
+            nowEpochMs = nowEpochMs
+        )
+        val redirects = redirectAppsCache.get()
+            .filter { it.packageName != target.packageName }
+
+        return LockShieldPayload(
+            packageName = target.packageName,
+            appName = target.appName,
+            bundleName = target.bundleName,
+            whyNote = target.whyNote,
+            limitMinutes = target.limitMinutes,
+            windowHours = target.windowHours,
+            usedSeconds = usedSeconds,
+            unlockAtEpochMs = windowEndEpochMs,
+            redirectApps = redirects,
+            emergencyPassState = emergencyState,
+            emergencyDurationMinutes = settings.emergencyDurationMinutes,
+            emergencyCooldownHours = settings.emergencyCooldownHours,
+            currentDisciplineStreakDays = streak.currentStreakDays
+        )
+    }
+
+    private fun cancelPendingEviction() {
+        pendingEvictHomeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingEvictHomeRunnable = null
+    }
+
+    private fun launchExternalPackage(targetPackage: String) {
+        val launchIntent = packageManager.getLaunchIntentForPackage(targetPackage)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        if (launchIntent != null) {
+            runCatching { startActivity(launchIntent) }
+        }
+    }
+
+    private fun showHardLockShieldImmediately(
+        target: EnforcementTarget,
+        windowEndEpochMs: Long,
+        usedSeconds: Long,
+        nowEpochMs: Long
     ): Boolean {
         if (!::lockOverlayController.isInitialized) {
             lockOverlayController = AccessibilityLockOverlayController(this) { clock() }
         }
-        val shown = lockOverlayController.show(
-            packageName = rule.packageName,
-            appName = rule.appName,
-            limitMinutes = rule.limitMinutes,
-            windowHours = rule.windowHours,
+        val payload = buildLockShieldPayload(
+            target = target,
+            windowEndEpochMs = windowEndEpochMs,
             usedSeconds = usedSeconds,
-            unlockAtEpochMs = windowEndEpochMs,
+            nowEpochMs = nowEpochMs
+        )
+        val shown = lockOverlayController.show(
+            payload = payload,
             isDarkTheme = resolveOverlayDarkTheme(),
             onReturnHome = {
+                cancelPendingEviction()
                 _isOverlayShowing.value = false
                 performGlobalAction(GLOBAL_ACTION_HOME)
             },
             onOpenDashboard = {
+                cancelPendingEviction()
                 _isOverlayShowing.value = false
                 val dashboardIntent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
                 runCatching { startActivity(dashboardIntent) }
+            },
+            onLaunchRedirectApp = { redirectPkg ->
+                cancelPendingEviction()
+                _isOverlayShowing.value = false
+                launchExternalPackage(redirectPkg)
+            },
+            onGrantEmergencyPass = {
+                cancelPendingEviction()
+                _isOverlayShowing.value = false
+                activateEmergencyPassFromShield(target)
             }
         )
         _isOverlayShowing.value = shown
         return shown
     }
 
+    private fun activateEmergencyPassFromShield(target: EnforcementTarget) {
+        val app = application as? CadenceApplication ?: return
+        val settings = cachedSettings
+        val now = clock()
+        val durationMin = settings.emergencyDurationMinutes.coerceIn(1, 15)
+        val cooldownHrs = settings.emergencyCooldownHours.coerceIn(1, 24)
+
+        // Synchronously update in-memory cache first so the relaunched app is never re-blocked
+        val provisionalPass = EmergencyPassEntity(
+            packageName = target.packageName,
+            activeUntilEpochMs = now + (durationMin * 60_000L),
+            cooldownUntilEpochMs = now + (cooldownHrs * QuotaEvaluationEngine.MILLIS_PER_HOUR),
+            lastGrantedEpochMs = now,
+            lastDurationMinutes = durationMin
+        )
+        emergencyPassesByPackage[target.packageName] = provisionalPass
+
+        serviceScope.launch {
+            app.repository.grantEmergencyPass(
+                packageName = target.packageName,
+                appName = target.appName,
+                bundleName = target.bundleName,
+                durationMinutes = durationMin,
+                cooldownHours = cooldownHrs,
+                nowEpochMs = now
+            )
+            handleFullScreenPackage(target.packageName, now)
+        }
+
+        launchExternalPackage(target.packageName)
+    }
+
     private suspend fun enforceHardBlockLocked(
-        rule: AppLimitRuleEntity,
+        target: EnforcementTarget,
         windowEndEpochMs: Long,
         usedSeconds: Long,
         nowEpochMs: Long
     ) {
         val app = application as? CadenceApplication ?: return
-        val shouldLog = lastBlockLoggedPackage != rule.packageName ||
+        val shouldLog = lastBlockLoggedPackage != target.packageName ||
             (nowEpochMs - lastBlockLoggedAtMs) > 1_500L
 
         if (shouldLog) {
-            lastBlockLoggedPackage = rule.packageName
+            lastBlockLoggedPackage = target.packageName
             lastBlockLoggedAtMs = nowEpochMs
             app.repository.recordBlockAttempt(
-                packageName = rule.packageName,
-                appName = rule.appName,
+                packageName = target.packageName,
+                appName = target.appName,
                 timestampEpochMs = nowEpochMs
             )
         }
 
         // Step 1 (0ms): Immediately cover the blocked app with our opaque TYPE_ACCESSIBILITY_OVERLAY
         val overlayShown = showHardLockShieldImmediately(
-            rule = rule,
+            target = target,
             windowEndEpochMs = windowEndEpochMs,
-            usedSeconds = usedSeconds
+            usedSeconds = usedSeconds,
+            nowEpochMs = nowEpochMs
         )
 
         // Step 2 (120ms): Evict the blocked app underneath via GLOBAL_ACTION_HOME so it leaves foreground
         if (overlayShown) {
-            mainHandler.postDelayed({
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            }, 120L)
+            cancelPendingEviction()
+            val evict = Runnable {
+                if (lockOverlayController.isShowing) {
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+            }
+            pendingEvictHomeRunnable = evict
+            mainHandler.postDelayed(evict, 120L)
         } else {
-            // Fallback path if WindowManager ever rejects overlay attachment
             performGlobalAction(GLOBAL_ACTION_HOME)
             mainHandler.postDelayed({
                 val lockIntent = BlockedAppActivity.createIntent(
                     context = this,
-                    packageName = rule.packageName,
-                    appName = rule.appName,
-                    limitMinutes = rule.limitMinutes,
-                    windowHours = rule.windowHours,
+                    packageName = target.packageName,
+                    appName = target.appName,
+                    bundleName = target.bundleName,
+                    whyNote = target.whyNote,
+                    limitMinutes = target.limitMinutes,
+                    windowHours = target.windowHours,
                     usedSeconds = usedSeconds,
                     unlockAtEpochMs = windowEndEpochMs,
                     isPreview = false
@@ -622,6 +1021,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
         trackedPackage = null
         trackedAppName = null
+        trackedIsEmergency = false
         sessionAccumulatedSeconds = 0L
         _activeForegroundPackage.value = null
         UsageMonitorForegroundService.stopMonitoring(this)

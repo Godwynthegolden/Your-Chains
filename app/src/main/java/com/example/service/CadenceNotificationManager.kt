@@ -53,7 +53,9 @@ class CadenceNotificationManager(private val context: Context) {
     fun buildMonitoringNotification(
         activeAppName: String?,
         remainingSeconds: Long?,
-        windowHours: Int?
+        windowHours: Int?,
+        isEmergencyPass: Boolean = false,
+        bundleName: String? = null
     ): Notification {
         ensureChannels()
         val openDashboardIntent = Intent(context, MainActivity::class.java).apply {
@@ -66,16 +68,30 @@ class CadenceNotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (activeAppName != null && remainingSeconds != null) {
-            "$activeAppName · ${QuotaEvaluationEngine.formatDurationClock(remainingSeconds)} left"
-        } else {
-            "Your Chains protection active"
+        val title = when {
+            activeAppName != null && remainingSeconds != null && isEmergencyPass ->
+                "Emergency · $activeAppName · ${QuotaEvaluationEngine.formatDurationClock(remainingSeconds)} left"
+
+            activeAppName != null && remainingSeconds != null && !bundleName.isNullOrBlank() ->
+                "$bundleName ($activeAppName) · ${QuotaEvaluationEngine.formatDurationClock(remainingSeconds)} left"
+
+            activeAppName != null && remainingSeconds != null ->
+                "$activeAppName · ${QuotaEvaluationEngine.formatDurationClock(remainingSeconds)} left"
+
+            else -> "Your Chains protection active"
         }
 
-        val content = if (activeAppName != null && windowHours != null) {
-            "Active in your ${windowHours}h cycle. App will lock automatically at 00:00."
-        } else {
-            "True freedom is choosing your own chains."
+        val content = when {
+            activeAppName != null && isEmergencyPass ->
+                "Emergency pass active. $activeAppName will re-lock automatically at 00:00."
+
+            activeAppName != null && windowHours != null && !bundleName.isNullOrBlank() ->
+                "Shared ${windowHours}h bundle pool. All apps in $bundleName lock at 00:00."
+
+            activeAppName != null && windowHours != null ->
+                "Active in your ${windowHours}h cycle. App will lock automatically at 00:00."
+
+            else -> "True freedom is choosing your own chains."
         }
 
         return NotificationCompat.Builder(context, CHANNEL_MONITORING)
