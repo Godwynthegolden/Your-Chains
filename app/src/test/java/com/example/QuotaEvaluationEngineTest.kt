@@ -152,4 +152,60 @@ class QuotaEvaluationEngineTest {
         assertEquals(1, tickAt4m.triggeredAlerts.size)
         assertEquals(4, tickAt4m.triggeredAlerts.first().thresholdMinutes)
     }
+
+    @Test
+    fun exhaustCurrentIntervalFromActivePreservesWindowAndLocksUntilWindowEnds() {
+        val t0 = 1_700_000_000_000L
+        val tNow = t0 + 180_000L
+        val activeRule = sampleRule(
+            limitMinutes = 15,
+            windowHours = 4,
+            windowStartEpochMs = t0,
+            usedSecondsInWindow = 180L
+        )
+
+        val result = QuotaEvaluationEngine.exhaustCurrentInterval(activeRule, tNow)
+        assertFalse(result.windowStartedFresh)
+        assertTrue(result.justLocked)
+        assertEquals(t0, result.newWindowStartEpochMs)
+        assertEquals(900L, result.newUsedSeconds)
+        assertEquals(QuotaStatus.LOCKED, result.evaluation.status)
+        assertEquals(0L, result.evaluation.remainingSeconds)
+        assertEquals(t0 + 4 * QuotaEvaluationEngine.MILLIS_PER_HOUR, result.evaluation.windowEndEpochMs)
+
+        // Remains locked before window end, resets cleanly at window end
+        val lockedSnapshot = activeRule.copy(
+            windowStartEpochMs = result.newWindowStartEpochMs,
+            usedSecondsInWindow = result.newUsedSeconds,
+            firedAlertsMask = result.newFiredAlertsMask
+        )
+        assertEquals(
+            QuotaStatus.LOCKED,
+            QuotaEvaluationEngine.evaluate(
+                lockedSnapshot,
+                t0 + 4 * QuotaEvaluationEngine.MILLIS_PER_HOUR - 1L
+            ).status
+        )
+        val afterReset = QuotaEvaluationEngine.evaluate(
+            lockedSnapshot,
+            t0 + 4 * QuotaEvaluationEngine.MILLIS_PER_HOUR
+        )
+        assertEquals(QuotaStatus.READY, afterReset.status)
+        assertEquals(900L, afterReset.remainingSeconds)
+    }
+
+    @Test
+    fun exhaustCurrentIntervalFromReadyStartsWindowNowAndLocksUntilComplete() {
+        val tNow = 1_700_000_000_000L
+        val readyRule = sampleRule(limitMinutes = 10, windowHours = 2, windowStartEpochMs = null)
+
+        val result = QuotaEvaluationEngine.exhaustCurrentInterval(readyRule, tNow)
+        assertTrue(result.windowStartedFresh)
+        assertTrue(result.justLocked)
+        assertEquals(tNow, result.newWindowStartEpochMs)
+        assertEquals(600L, result.newUsedSeconds)
+        assertEquals(QuotaStatus.LOCKED, result.evaluation.status)
+        assertEquals(0L, result.evaluation.remainingSeconds)
+        assertEquals(tNow + 2 * QuotaEvaluationEngine.MILLIS_PER_HOUR, result.evaluation.windowEndEpochMs)
+    }
 }

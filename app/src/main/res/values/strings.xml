@@ -70,4 +70,12 @@
     <string name="notif_channel_monitoring_desc">Shows remaining time while you are using a limited app.</string>
     <string name="notif_channel_warnings_name">Heads-Up Time Warnings</string>
     <string name="notif_channel_warnings_desc">Alerts you at your custom X, Y, and Z minute thresholds before an app locks.</string>
+
+    <!-- Voluntary Interval Lock -->
+    <string name="voluntary_lock_button_app">I have used this app enough for the current interval</string>
+    <string name="voluntary_lock_button_bundle">I have used these apps enough for the current interval</string>
+    <string name="voluntary_lock_dialog_eyebrow">VOLUNTARY SELF-LOCK</string>
+    <string name="voluntary_lock_dialog_title">Finish this interval now?</string>
+    <string name="voluntary_lock_dialog_keep_using">Keep Using</string>
+    <string name="voluntary_lock_dialog_note">Your usage history won\'t be inflated, and fresh allowance unlocks automatically at %1$s.</string>
 </resources>

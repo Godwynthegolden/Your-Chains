@@ -62,9 +62,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.local.ChainBundleWithMembers
 import com.example.data.repository.InstalledAppInfo
 import com.example.domain.AlertThresholds
@@ -93,6 +95,8 @@ fun BundleConfigBottomSheet(
         whyNote: String
     ) -> Unit,
     onToggleEnabled: ((Boolean) -> Unit)? = null,
+    canVoluntaryLock: Boolean = false,
+    onVoluntaryLock: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -611,6 +615,15 @@ fun BundleConfigBottomSheet(
                 Text(
                     text = if (existingBundle == null) "Activate Bundled Chain" else "Save Bundle",
                     style = MaterialTheme.typography.labelLarge
+                )
+            }
+
+            if (existingBundle != null && canVoluntaryLock && onVoluntaryLock != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                VoluntaryIntervalLockSheetButton(
+                    label = stringResource(R.string.voluntary_lock_button_bundle),
+                    testTag = "sheet_voluntary_lock_bundle_button",
+                    onClick = onVoluntaryLock
                 )
             }
 

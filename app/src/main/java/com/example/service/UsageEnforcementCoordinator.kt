@@ -382,6 +382,26 @@ class UsageEnforcementCoordinator(
         }
     }
 
+    internal fun applyVoluntaryRuleLock(
+        updatedRule: AppLimitRuleEntity,
+        expiredEmergencyPass: EmergencyPassEntity?
+    ) {
+        updateRuleInCache(updatedRule)
+        if (expiredEmergencyPass != null) {
+            putEmergencyPassInCache(expiredEmergencyPass)
+        }
+        onRulesUpdatedListener?.invoke()
+    }
+
+    internal fun applyVoluntaryBundleLock(
+        updatedBundleWithMembers: ChainBundleWithMembers,
+        expiredEmergencyPasses: List<EmergencyPassEntity>
+    ) {
+        updateBundleInCache(updatedBundleWithMembers)
+        expiredEmergencyPasses.forEach { putEmergencyPassInCache(it) }
+        onRulesUpdatedListener?.invoke()
+    }
+
     internal fun reportDetectedPackage(packageName: String) {
         _lastDetectedPackage.value = packageName
     }

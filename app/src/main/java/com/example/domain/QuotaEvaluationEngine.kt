@@ -246,6 +246,43 @@ object QuotaEvaluationEngine {
         )
     }
 
+    /**
+     * Voluntarily zeroes out any remaining usage allowance for the current interval.
+     * If the rule is currently READY (no active window) or its previous window expired,
+     * starts a fresh Y-hour window right now and locks until that window completes.
+     */
+    fun exhaustCurrentInterval(
+        rule: QuotaRuleSnapshot,
+        nowEpochMs: Long,
+        globalAlerts: AlertThresholds = AlertThresholds()
+    ): TickResult {
+        val limitSeconds = (rule.limitMinutes.coerceAtLeast(1) * 60L)
+        val windowDurationMs = rule.windowHours.coerceAtLeast(1) * MILLIS_PER_HOUR
+        val existingStart = rule.windowStartEpochMs
+        val isFresh = existingStart == null || nowEpochMs >= (existingStart + windowDurationMs)
+
+        val effectiveStart = if (isFresh) nowEpochMs else existingStart!!
+        val wasLocked = !isFresh && rule.usedSecondsInWindow >= limitSeconds
+        val exhaustedMask = 0b111
+
+        val updatedSnapshot = rule.copy(
+            windowStartEpochMs = effectiveStart,
+            usedSecondsInWindow = limitSeconds,
+            firedAlertsMask = exhaustedMask
+        )
+        val evaluation = evaluate(updatedSnapshot, nowEpochMs, globalAlerts)
+
+        return TickResult(
+            newWindowStartEpochMs = effectiveStart,
+            newUsedSeconds = limitSeconds,
+            newFiredAlertsMask = exhaustedMask,
+            evaluation = evaluation,
+            triggeredAlerts = emptyList(),
+            justLocked = !wasLocked && evaluation.status == QuotaStatus.LOCKED,
+            windowStartedFresh = isFresh
+        )
+    }
+
     fun formatDurationClock(totalSeconds: Long): String {
         val safe = totalSeconds.coerceAtLeast(0L)
         val hours = safe / 3600L

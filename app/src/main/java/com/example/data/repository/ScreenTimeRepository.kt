@@ -179,6 +179,82 @@ class ScreenTimeRepository(
         )
     }
 
+    data class VoluntaryRuleLockOutcome(
+        val updatedRule: AppLimitRuleEntity,
+        val tick: com.example.domain.TickResult,
+        val expiredEmergencyPass: EmergencyPassEntity?
+    )
+
+    data class VoluntaryBundleLockOutcome(
+        val updatedBundleWithMembers: ChainBundleWithMembers,
+        val tick: com.example.domain.TickResult,
+        val expiredEmergencyPasses: List<EmergencyPassEntity>
+    )
+
+    suspend fun exhaustRuleForCurrentInterval(
+        rule: AppLimitRuleEntity,
+        globalAlerts: AlertThresholds,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): VoluntaryRuleLockOutcome {
+        val latestRule = dao.getRuleByPackage(rule.packageName) ?: rule
+        val tick = QuotaEvaluationEngine.exhaustCurrentInterval(
+            rule = latestRule.toSnapshot(),
+            nowEpochMs = nowEpochMs,
+            globalAlerts = globalAlerts
+        )
+        dao.updateWindowProgress(
+            packageName = latestRule.packageName,
+            windowStartEpochMs = tick.newWindowStartEpochMs,
+            usedSecondsInWindow = tick.newUsedSeconds,
+            firedAlertsMask = tick.newFiredAlertsMask
+        )
+        val expiredPass = expireActiveEmergencyPassIfPresent(latestRule.packageName, nowEpochMs)
+        val updatedRule = latestRule.copy(
+            windowStartEpochMs = tick.newWindowStartEpochMs,
+            usedSecondsInWindow = tick.newUsedSeconds,
+            firedAlertsMask = tick.newFiredAlertsMask
+        )
+        return VoluntaryRuleLockOutcome(
+            updatedRule = updatedRule,
+            tick = tick,
+            expiredEmergencyPass = expiredPass
+        )
+    }
+
+    suspend fun exhaustBundleForCurrentInterval(
+        bundleWithMembers: ChainBundleWithMembers,
+        globalAlerts: AlertThresholds,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): VoluntaryBundleLockOutcome {
+        val latestBundle = dao.getBundleWithMembersById(bundleWithMembers.bundle.id) ?: bundleWithMembers
+        val tick = QuotaEvaluationEngine.exhaustCurrentInterval(
+            rule = latestBundle.bundle.toSnapshot(),
+            nowEpochMs = nowEpochMs,
+            globalAlerts = globalAlerts
+        )
+        dao.updateBundleWindowProgress(
+            bundleId = latestBundle.bundle.id,
+            windowStartEpochMs = tick.newWindowStartEpochMs,
+            usedSecondsInWindow = tick.newUsedSeconds,
+            firedAlertsMask = tick.newFiredAlertsMask
+        )
+        val expiredPasses = latestBundle.members.mapNotNull { member ->
+            expireActiveEmergencyPassIfPresent(member.packageName, nowEpochMs)
+        }
+        val updatedBundle = latestBundle.copy(
+            bundle = latestBundle.bundle.copy(
+                windowStartEpochMs = tick.newWindowStartEpochMs,
+                usedSecondsInWindow = tick.newUsedSeconds,
+                firedAlertsMask = tick.newFiredAlertsMask
+            )
+        )
+        return VoluntaryBundleLockOutcome(
+            updatedBundleWithMembers = updatedBundle,
+            tick = tick,
+            expiredEmergencyPasses = expiredPasses
+        )
+    }
+
     // ── Emergency Passes & Discipline Overrides ─────────────────────────────
 
     suspend fun getEmergencyPass(packageName: String): EmergencyPassEntity? =
@@ -186,6 +262,17 @@ class ScreenTimeRepository(
 
     suspend fun clearEmergencyPass(packageName: String) {
         dao.deleteEmergencyPass(packageName)
+    }
+
+    suspend fun expireActiveEmergencyPassIfPresent(
+        packageName: String,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): EmergencyPassEntity? {
+        val existing = dao.getEmergencyPass(packageName) ?: return null
+        if (existing.activeUntilEpochMs <= nowEpochMs) return null
+        val expired = existing.copy(activeUntilEpochMs = 0L)
+        dao.upsertEmergencyPass(expired)
+        return expired
     }
 
     suspend fun grantEmergencyPass(

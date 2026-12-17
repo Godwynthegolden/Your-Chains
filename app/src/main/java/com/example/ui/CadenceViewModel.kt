@@ -151,6 +151,37 @@ sealed interface PinModalRequest {
     data object ChangeExistingPin : PinModalRequest
 }
 
+@Immutable
+sealed interface VoluntaryLockTarget {
+    val displayName: String
+    val limitMinutes: Int
+    val windowHours: Int
+    val unlockAtEpochMs: Long
+    val isReadyState: Boolean
+
+    @Immutable
+    data class Standalone(
+        val rule: AppLimitRuleEntity,
+        override val unlockAtEpochMs: Long,
+        override val isReadyState: Boolean
+    ) : VoluntaryLockTarget {
+        override val displayName: String get() = rule.appName
+        override val limitMinutes: Int get() = rule.limitMinutes
+        override val windowHours: Int get() = rule.windowHours
+    }
+
+    @Immutable
+    data class Bundled(
+        val bundleWithMembers: ChainBundleWithMembers,
+        override val unlockAtEpochMs: Long,
+        override val isReadyState: Boolean
+    ) : VoluntaryLockTarget {
+        override val displayName: String get() = bundleWithMembers.bundle.name
+        override val limitMinutes: Int get() = bundleWithMembers.bundle.limitMinutes
+        override val windowHours: Int get() = bundleWithMembers.bundle.windowHours
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class CadenceViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -758,6 +789,82 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.deleteBundle(bundle.id)
             _snackbarMessages.tryEmit("Removed ${bundle.name} bundle")
+        }
+    }
+
+    fun buildVoluntaryLockTarget(
+        rule: AppLimitRuleEntity,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): VoluntaryLockTarget.Standalone {
+        val preview = QuotaEvaluationEngine.exhaustCurrentInterval(
+            rule = rule.toSnapshot(),
+            nowEpochMs = nowEpochMs,
+            globalAlerts = userSettings.value.globalAlerts
+        )
+        val unlockAt = preview.evaluation.windowEndEpochMs
+            ?: (nowEpochMs + rule.windowHours.coerceAtLeast(1) * QuotaEvaluationEngine.MILLIS_PER_HOUR)
+        return VoluntaryLockTarget.Standalone(
+            rule = rule,
+            unlockAtEpochMs = unlockAt,
+            isReadyState = preview.windowStartedFresh
+        )
+    }
+
+    fun buildVoluntaryLockTarget(
+        bundleWithMembers: ChainBundleWithMembers,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): VoluntaryLockTarget.Bundled {
+        val preview = QuotaEvaluationEngine.exhaustCurrentInterval(
+            rule = bundleWithMembers.bundle.toSnapshot(),
+            nowEpochMs = nowEpochMs,
+            globalAlerts = userSettings.value.globalAlerts
+        )
+        val unlockAt = preview.evaluation.windowEndEpochMs
+            ?: (nowEpochMs + bundleWithMembers.bundle.windowHours.coerceAtLeast(1) * QuotaEvaluationEngine.MILLIS_PER_HOUR)
+        return VoluntaryLockTarget.Bundled(
+            bundleWithMembers = bundleWithMembers,
+            unlockAtEpochMs = unlockAt,
+            isReadyState = preview.windowStartedFresh
+        )
+    }
+
+    fun confirmVoluntaryIntervalLock(target: VoluntaryLockTarget) {
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val alerts = userSettings.value.globalAlerts
+            when (target) {
+                is VoluntaryLockTarget.Standalone -> {
+                    val outcome = repository.exhaustRuleForCurrentInterval(
+                        rule = target.rule,
+                        globalAlerts = alerts,
+                        nowEpochMs = nowMs
+                    )
+                    app.enforcementCoordinator.applyVoluntaryRuleLock(
+                        updatedRule = outcome.updatedRule,
+                        expiredEmergencyPass = outcome.expiredEmergencyPass
+                    )
+                    val unlockStr = QuotaEvaluationEngine.formatTimeOfDay(
+                        outcome.tick.evaluation.windowEndEpochMs ?: target.unlockAtEpochMs
+                    )
+                    _snackbarMessages.tryEmit("${target.displayName} locked until $unlockStr")
+                }
+
+                is VoluntaryLockTarget.Bundled -> {
+                    val outcome = repository.exhaustBundleForCurrentInterval(
+                        bundleWithMembers = target.bundleWithMembers,
+                        globalAlerts = alerts,
+                        nowEpochMs = nowMs
+                    )
+                    app.enforcementCoordinator.applyVoluntaryBundleLock(
+                        updatedBundleWithMembers = outcome.updatedBundleWithMembers,
+                        expiredEmergencyPasses = outcome.expiredEmergencyPasses
+                    )
+                    val unlockStr = QuotaEvaluationEngine.formatTimeOfDay(
+                        outcome.tick.evaluation.windowEndEpochMs ?: target.unlockAtEpochMs
+                    )
+                    _snackbarMessages.tryEmit("${target.displayName} bundle locked until $unlockStr")
+                }
+            }
         }
     }
 

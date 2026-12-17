@@ -73,9 +73,12 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.local.AppLimitRuleEntity
 import com.example.data.local.ChainBundleWithMembers
 import com.example.data.repository.InstalledAppInfo
+import com.example.domain.EmergencyPassState
+import com.example.domain.QuotaStatus
 import com.example.service.AppBlockerAccessibilityService
 import com.example.service.PermissionHealthChecker
 import com.example.ui.CadenceViewModel
+import com.example.ui.VoluntaryLockTarget
 import com.example.ui.blocked.BlockedAppActivity
 import com.example.ui.components.AppPickerBottomSheet
 import com.example.ui.components.BundleConfigBottomSheet
@@ -83,6 +86,7 @@ import com.example.ui.components.PinGateDialog
 import com.example.ui.components.RedirectAppsPickerBottomSheet
 import com.example.ui.components.RestrictedSettingsGuideSheet
 import com.example.ui.components.RuleConfigBottomSheet
+import com.example.ui.components.VoluntaryIntervalLockConfirmDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.SettingsScreen
@@ -143,6 +147,8 @@ private fun CadenceAppRoot(
     var showRestrictedGuide by remember { mutableStateOf(false) }
     var awaitingAccessibilityReturn by remember { mutableStateOf(false) }
     var isDashboardFabExpanded by remember { mutableStateOf(true) }
+    var pendingVoluntaryLock by remember { mutableStateOf<VoluntaryLockTarget?>(null) }
+    var closeSheetAfterVoluntaryLock by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -441,6 +447,14 @@ private fun CadenceAppRoot(
                                     editingExistingBundle = bundleWithMembers
                                 }
                             },
+                            onVoluntaryLockRuleClick = { rule ->
+                                closeSheetAfterVoluntaryLock = false
+                                pendingVoluntaryLock = viewModel.buildVoluntaryLockTarget(rule)
+                            },
+                            onVoluntaryLockBundleClick = { bundleWithMembers ->
+                                closeSheetAfterVoluntaryLock = false
+                                pendingVoluntaryLock = viewModel.buildVoluntaryLockTarget(bundleWithMembers)
+                            },
                             onRequestAccessibility = requestAccessibilityWithGuide,
                             onReconnectAccessibility = openAccessibilitySettingsDirect,
                             onVerifyEngine = { viewModel.runEngineSelfHeal(showSnackbar = true) },
@@ -602,6 +616,13 @@ private fun CadenceAppRoot(
 
     editingExistingRule?.let { rule ->
         val settings by viewModel.userSettings.collectAsStateWithLifecycle()
+        val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
+        val cardModel = dashboardState.monitoredApps.firstOrNull { it.rule.packageName == rule.packageName }
+        val canVoluntaryLock = rule.isEnabled && (
+            cardModel == null ||
+                cardModel.evaluation.status != QuotaStatus.LOCKED ||
+                cardModel.emergencyPassState is EmergencyPassState.Active
+            )
         RuleConfigBottomSheet(
             packageName = rule.packageName,
             appName = rule.appName,
@@ -625,6 +646,11 @@ private fun CadenceAppRoot(
             onToggleEnabled = { enabled ->
                 viewModel.toggleRuleEnabled(rule, enabled)
                 editingExistingRule = rule.copy(isEnabled = enabled)
+            },
+            canVoluntaryLock = canVoluntaryLock,
+            onVoluntaryLock = {
+                closeSheetAfterVoluntaryLock = true
+                pendingVoluntaryLock = viewModel.buildVoluntaryLockTarget(rule)
             },
             onDelete = {
                 viewModel.deleteRule(rule)
@@ -655,6 +681,17 @@ private fun CadenceAppRoot(
             }
         }
 
+        val bundleCardModel = currentEditing?.let { editing ->
+            dashboardState.monitoredBundles.firstOrNull {
+                it.bundleWithMembers.bundle.id == editing.bundle.id
+            }
+        }
+        val canVoluntaryLockBundle = currentEditing != null && currentEditing.bundle.isEnabled && (
+            bundleCardModel == null ||
+                bundleCardModel.evaluation.status != QuotaStatus.LOCKED ||
+                bundleCardModel.activeEmergencyMemberName != null
+            )
+
         BundleConfigBottomSheet(
             installedApps = installedApps,
             isLoadingApps = isLoadingApps,
@@ -682,6 +719,13 @@ private fun CadenceAppRoot(
                 { enabled ->
                     viewModel.toggleBundleEnabled(editing.bundle, enabled)
                     editingExistingBundle = editing.copy(bundle = editing.bundle.copy(isEnabled = enabled))
+                }
+            },
+            canVoluntaryLock = canVoluntaryLockBundle,
+            onVoluntaryLock = currentEditing?.let { editing ->
+                {
+                    closeSheetAfterVoluntaryLock = true
+                    pendingVoluntaryLock = viewModel.buildVoluntaryLockTarget(editing)
                 }
             },
             onDelete = currentEditing?.let { editing ->
@@ -739,6 +783,25 @@ private fun CadenceAppRoot(
             onVerified = { viewModel.completePinVerification() },
             onPinCreated = { newPin, isChange -> viewModel.completePinCreation(newPin, isChange) },
             onDismiss = { viewModel.dismissPinModal() }
+        )
+    }
+
+    pendingVoluntaryLock?.let { target ->
+        VoluntaryIntervalLockConfirmDialog(
+            target = target,
+            onConfirm = {
+                viewModel.confirmVoluntaryIntervalLock(target)
+                pendingVoluntaryLock = null
+                if (closeSheetAfterVoluntaryLock) {
+                    editingExistingRule = null
+                    editingExistingBundle = null
+                    closeSheetAfterVoluntaryLock = false
+                }
+            },
+            onDismiss = {
+                pendingVoluntaryLock = null
+                closeSheetAfterVoluntaryLock = false
+            }
         )
     }
 }

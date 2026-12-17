@@ -95,6 +95,7 @@ import com.example.ui.components.LivePulseBeacon
 import com.example.ui.components.QuotaProgressRing
 import com.example.ui.components.RollingMetricText
 import com.example.ui.components.VirtualizedLedgerSegment
+import com.example.ui.components.VoluntaryIntervalLockCardButton
 import com.example.ui.components.WeeklyAllowanceTrendCard
 import com.example.ui.components.ledgerSegmentPositionFor
 import com.example.ui.components.tactileClickable
@@ -113,6 +114,8 @@ fun DashboardScreen(
     onAddBundleClick: () -> Unit,
     onRuleCardClick: (AppLimitRuleEntity) -> Unit,
     onBundleCardClick: (ChainBundleWithMembers) -> Unit,
+    onVoluntaryLockRuleClick: (AppLimitRuleEntity) -> Unit = {},
+    onVoluntaryLockBundleClick: (ChainBundleWithMembers) -> Unit = {},
     onRequestAccessibility: () -> Unit,
     onReconnectAccessibility: () -> Unit = onRequestAccessibility,
     onVerifyEngine: () -> Unit = {},
@@ -317,7 +320,8 @@ fun DashboardScreen(
                                 MonitoredAppLedgerRow(
                                     model = item.model,
                                     isPinProtected = uiState.settings.isPinConfigured,
-                                    onClick = { onRuleCardClick(item.model.rule) }
+                                    onClick = { onRuleCardClick(item.model.rule) },
+                                    onVoluntaryLockClick = { onVoluntaryLockRuleClick(item.model.rule) }
                                 )
                             }
 
@@ -325,7 +329,8 @@ fun DashboardScreen(
                                 MonitoredBundleLedgerRow(
                                     model = item.model,
                                     isPinProtected = uiState.settings.isPinConfigured,
-                                    onClick = { onBundleCardClick(item.model.bundleWithMembers) }
+                                    onClick = { onBundleCardClick(item.model.bundleWithMembers) },
+                                    onVoluntaryLockClick = { onVoluntaryLockBundleClick(item.model.bundleWithMembers) }
                                 )
                             }
                         }
@@ -854,7 +859,8 @@ private fun QuietPinNudgeRow(onSetupPinClick: () -> Unit) {
 private fun MonitoredAppLedgerRow(
     model: MonitoredAppCardModel,
     isPinProtected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onVoluntaryLockClick: () -> Unit
 ) {
     val extended = LocalCadenceColors.current
     val rule = model.rule
@@ -912,86 +918,108 @@ private fun MonitoredAppLedgerRow(
         else -> "${((eval.remainingSeconds + 59L) / 60L)}m"
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .tactileClickable(pressedScale = 0.984f, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 16.dp)
-            .testTag("rule_card_${rule.packageName}"),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AppIconBadge(
-            packageName = rule.packageName,
-            appName = rule.appName,
-            size = 42.dp
-        )
+    val canVoluntaryLock = rule.isEnabled && (eval.status != QuotaStatus.LOCKED || emergencyActive != null)
 
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = rule.appName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .tactileClickable(pressedScale = 0.984f, onClick = onClick)
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = 16.dp,
+                    bottom = if (canVoluntaryLock) 12.dp else 16.dp
                 )
-                EditorialStatusLabel(
-                    status = eval.status,
-                    isLiveInForeground = model.isLiveInForeground
-                )
-            }
-
-            Spacer(modifier = Modifier.height(3.dp))
-
-            Text(
-                text = primaryTimeText,
-                style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = effectiveAccentColor
+                .testTag("rule_card_${rule.packageName}"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppIconBadge(
+                packageName = rule.packageName,
+                appName = rule.appName,
+                size = 42.dp
             )
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.width(14.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = scheduleSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = extended.secondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (isPinProtected) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = "PIN protected rule",
-                        tint = extended.tertiaryInk,
-                        modifier = Modifier.size(12.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = rule.appName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    EditorialStatusLabel(
+                        status = eval.status,
+                        isLiveInForeground = model.isLiveInForeground
                     )
                 }
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Text(
+                    text = primaryTimeText,
+                    style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = effectiveAccentColor
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = scheduleSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = extended.secondaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isPinProtected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "PIN protected rule",
+                            tint = extended.tertiaryInk,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            QuotaProgressRing(
+                progress = ringProgress,
+                status = if (emergencyActive != null) QuotaStatus.WARNING else eval.status,
+                size = 48.dp,
+                strokeWidth = 3.5.dp
+            ) {
+                Text(
+                    text = ringCenterText,
+                    style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
-
-        QuotaProgressRing(
-            progress = ringProgress,
-            status = if (emergencyActive != null) QuotaStatus.WARNING else eval.status,
-            size = 48.dp,
-            strokeWidth = 3.5.dp
+        AnimatedVisibility(
+            visible = canVoluntaryLock,
+            enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 360f)) + fadeIn(),
+            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 420f)) + fadeOut()
         ) {
-            Text(
-                text = ringCenterText,
-                style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
+            VoluntaryIntervalLockCardButton(
+                label = stringResource(R.string.voluntary_lock_button_app),
+                testTag = "voluntary_lock_rule_${rule.packageName}",
+                onClick = onVoluntaryLockClick,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 14.dp)
             )
         }
     }
@@ -1001,7 +1029,8 @@ private fun MonitoredAppLedgerRow(
 private fun MonitoredBundleLedgerRow(
     model: MonitoredBundleCardModel,
     isPinProtected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onVoluntaryLockClick: () -> Unit
 ) {
     val extended = LocalCadenceColors.current
     val bundle = model.bundleWithMembers.bundle
@@ -1060,131 +1089,154 @@ private fun MonitoredBundleLedgerRow(
         else -> "${((eval.remainingSeconds + 59L) / 60L)}m"
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .tactileClickable(pressedScale = 0.984f, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 16.dp)
-            .testTag("bundle_card_${bundle.id}"),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(width = 48.dp, height = 42.dp),
-            contentAlignment = Alignment.CenterStart
+    val canVoluntaryLock = bundle.isEnabled &&
+        (eval.status != QuotaStatus.LOCKED || model.activeEmergencyMemberName != null)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .tactileClickable(pressedScale = 0.984f, onClick = onClick)
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = 16.dp,
+                    bottom = if (canVoluntaryLock) 12.dp else 16.dp
+                )
+                .testTag("bundle_card_${bundle.id}"),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            val previewMembers = members.take(3)
-            if (previewMembers.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Layers,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            } else {
-                previewMembers.forEachIndexed { idx, member ->
-                    val xOff = (idx * 9).dp
-                    val yOff = if (idx == 1) (-4).dp else if (idx == 2) 4.dp else 0.dp
+            Box(
+                modifier = Modifier.size(width = 48.dp, height = 42.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                val previewMembers = members.take(3)
+                if (previewMembers.isEmpty()) {
                     Box(
                         modifier = Modifier
-                            .offset(x = xOff, y = yOff)
-                            .clip(RoundedCornerShape(9.dp))
-                            .border(1.5.dp, MaterialTheme.colorScheme.surface, RoundedCornerShape(9.dp))
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
                     ) {
-                        AppIconBadge(
-                            packageName = member.packageName,
-                            appName = member.appName,
-                            size = 28.dp
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                } else {
+                    previewMembers.forEachIndexed { idx, member ->
+                        val xOff = (idx * 9).dp
+                        val yOff = if (idx == 1) (-4).dp else if (idx == 2) 4.dp else 0.dp
+                        Box(
+                            modifier = Modifier
+                                .offset(x = xOff, y = yOff)
+                                .clip(RoundedCornerShape(9.dp))
+                                .border(1.5.dp, MaterialTheme.colorScheme.surface, RoundedCornerShape(9.dp))
+                        ) {
+                            AppIconBadge(
+                                packageName = member.packageName,
+                                appName = member.appName,
+                                size = 28.dp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = bundle.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "${members.size} APPS",
+                        style = EditorialEyebrowStyle,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                    EditorialStatusLabel(
+                        status = eval.status,
+                        isLiveInForeground = model.activeMemberAppName != null
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Text(
+                    text = primaryTimeText,
+                    style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = scheduleSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = extended.secondaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isPinProtected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "PIN protected bundle",
+                            tint = extended.tertiaryInk,
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            QuotaProgressRing(
+                progress = ringProgress,
+                status = if (model.activeEmergencyMemberName != null) QuotaStatus.WARNING else eval.status,
+                size = 48.dp,
+                strokeWidth = 3.5.dp
             ) {
                 Text(
-                    text = bundle.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    text = ringCenterText,
+                    style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = "${members.size} APPS",
-                    style = EditorialEyebrowStyle,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                )
-                EditorialStatusLabel(
-                    status = eval.status,
-                    isLiveInForeground = model.activeMemberAppName != null
-                )
-            }
-
-            Spacer(modifier = Modifier.height(3.dp))
-
-            Text(
-                text = primaryTimeText,
-                style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = accentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = scheduleSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = extended.secondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (isPinProtected) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = "PIN protected bundle",
-                        tint = extended.tertiaryInk,
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
             }
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
-
-        QuotaProgressRing(
-            progress = ringProgress,
-            status = if (model.activeEmergencyMemberName != null) QuotaStatus.WARNING else eval.status,
-            size = 48.dp,
-            strokeWidth = 3.5.dp
+        AnimatedVisibility(
+            visible = canVoluntaryLock,
+            enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 360f)) + fadeIn(),
+            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 420f)) + fadeOut()
         ) {
-            Text(
-                text = ringCenterText,
-                style = TimerReadoutSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
+            VoluntaryIntervalLockCardButton(
+                label = stringResource(R.string.voluntary_lock_button_bundle),
+                testTag = "voluntary_lock_bundle_${bundle.id}",
+                onClick = onVoluntaryLockClick,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 14.dp)
             )
         }
     }
